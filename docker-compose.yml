@@ -1,0 +1,117 @@
+name: yuuzu-rag
+
+# Profiles: cpu | gpu (pick one), plus docling-cpu | docling-gpu for scanned PDFs.
+#   cp .env.example .env
+#   docker compose --profile cpu up -d --build
+#   docker compose --profile gpu --profile docling-gpu up -d --build
+
+x-yuuzu-rag: &yuuzu-rag
+  env_file:
+    - path: ./.env
+      required: false
+  environment:
+    BIND_ADDR: 0.0.0.0:8080
+    QDRANT_URL: http://qdrant:6334
+  ports:
+    - "127.0.0.1:8080:8080"
+  depends_on:
+    qdrant:
+      condition: service_healthy
+  restart: unless-stopped
+
+x-nvidia-gpu: &nvidia-gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          count: all
+          capabilities: [gpu]
+
+x-docling-healthcheck: &docling-healthcheck
+  test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:5001/health', timeout=4).status == 200 else 1)"]
+  interval: 15s
+  timeout: 5s
+  retries: 10
+  start_period: 120s
+
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    ports:
+      - "127.0.0.1:6333:6333"
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_storage:/qdrant/storage
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/6333 && printf 'GET /readyz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && head -n1 <&3 | grep -q ' 200 '"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+
+  yuuzu-rag-cpu:
+    <<: *yuuzu-rag
+    profiles: ["cpu"]
+    image: yuuzu-rag:cpu
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_FEATURES: ""
+
+  yuuzu-rag-gpu:
+    <<: *yuuzu-rag
+    profiles: ["gpu"]
+    image: yuuzu-rag:cuda
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        CARGO_FEATURES: local-cuda
+        BUILDER_IMAGE: nvidia/cuda:13.0.1-cudnn-runtime-ubuntu24.04
+        RUNTIME_IMAGE: nvidia/cuda:13.0.1-cudnn-runtime-ubuntu24.04
+        ORT_CUDA_VERSION: "13"
+    environment:
+      BIND_ADDR: 0.0.0.0:8080
+      QDRANT_URL: http://qdrant:6334
+      EMBEDDING_CACHE_DIR: /app/models
+      RERANKER_CACHE_DIR: /app/models
+    volumes:
+      - yuuzu_models:/app/models
+    deploy: *nvidia-gpu
+
+  docling-serve-cpu:
+    profiles: ["docling-cpu"]
+    image: yuuzu-docling-serve:cpu
+    build:
+      context: .
+      dockerfile: Dockerfile.docling
+      target: cpu
+    ports:
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - docling_cpu_cache:/opt/app-root/src/.cache
+    healthcheck: *docling-healthcheck
+    restart: unless-stopped
+
+  docling-serve-gpu:
+    profiles: ["docling-gpu"]
+    image: yuuzu-docling-serve:gpu
+    build:
+      context: .
+      dockerfile: Dockerfile.docling
+      target: gpu
+    ports:
+      - "127.0.0.1:5001:5001"
+    volumes:
+      - docling_gpu_cache:/opt/app-root/src/.cache
+    healthcheck: *docling-healthcheck
+    deploy: *nvidia-gpu
+    restart: unless-stopped
+
+volumes:
+  qdrant_storage:
+  yuuzu_models:
+  docling_cpu_cache:
+  docling_gpu_cache:

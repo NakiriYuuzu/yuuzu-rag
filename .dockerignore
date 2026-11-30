@@ -1,0 +1,7 @@
+target/
+.audit/
+.agents/
+.git/
+.env
+*.log
+qdrant_data/

@@ -1,0 +1,99 @@
+{
+  "cases": [
+    {
+      "id": "digital",
+      "type_zh": "電子檔 PDF",
+      "filename": "01_電子檔_企業財務報銷規範.pdf",
+      "kb_id": "kb-pdf-cases",
+      "acl_groups": [
+        "finance",
+        "all"
+      ],
+      "has_text_layer": true,
+      "expected_fast_path": true,
+      "query": "國內差旅住宿費上限與報銷期限是多少？超過多少錢需要財務長雙簽？",
+      "key_facts": [
+        "FIN-2026-01",
+        "3,500",
+        "14",
+        "50,000",
+        "財務長",
+        "PRJ-2026-AI",
+        "24681357"
+      ],
+      "ground_truth_text": "1. 國內差旅住宿費上限為每日新台幣 3,500 元，交通費檢據核實報銷。\n2. 報銷單須於費用發生後 14 個工作日內透過 ERP 系統提交，並檢附統一發票。\n3. 單筆超過新台幣 50,000 元之採購報銷，須由部門主管與財務長雙簽核准。\n4. 跨部門專案費用須註明專案代碼 PRJ-2026-AI，未註明者財務部退件補件。\n1. 電子發票須加註公司統一編號 24681357，遺失發票須填寫遺失切結書。\n2. 每月 10 日與 25 日為固定撥款日，審核通過之報銷單於最近一期匯入薪資帳戶。"
+    },
+    {
+      "id": "scanned",
+      "type_zh": "掃描 PDF",
+      "filename": "02_掃描檔_採購退換貨SOP.pdf",
+      "kb_id": "kb-pdf-cases",
+      "acl_groups": [
+        "finance",
+        "all"
+      ],
+      "has_text_layer": false,
+      "expected_fast_path": false,
+      "query": "採購退換貨表單編號是什麼？SKU-ALPHA 與 SKU-BETA 退貨期限各幾天？",
+      "key_facts": [
+        "RMA-2026-SCAN",
+        "三十日",
+        "發票",
+        "七個工作日",
+        "SKU-ALPHA",
+        "30",
+        "SKU-BETA",
+        "14",
+        "SKU-GAMMA",
+        "60"
+      ],
+      "ground_truth_text": "1. 採購貨品若規格不符或瑕疵，須於收到貨品三十日內申請退換貨。\n2. 辦理時須填具表單 RMA-2026-SCAN，並檢附原始發票與品管檢驗單。\n3. 財務部收到退貨簽收單後，於七個工作日內完成原路徑退款。\n4. 本頁為平台式掃描器 200 DPI 影像檔，不含內嵌文字層。"
+    },
+    {
+      "id": "photo",
+      "type_zh": "拍照 PDF",
+      "filename": "03_拍照檔_資訊設備領用單.pdf",
+      "kb_id": "kb-pdf-cases",
+      "acl_groups": [
+        "engineering",
+        "all"
+      ],
+      "has_text_layer": false,
+      "expected_fast_path": false,
+      "query": "公司筆電遺失要多久內通報資安中心？分機幾號？離職前幾天歸還？",
+      "key_facts": [
+        "IT-ASSET-2026",
+        "三年",
+        "24",
+        "8899",
+        "3",
+        "門禁卡"
+      ],
+      "ground_truth_text": "1. 公司配發筆記型電腦保固年限為三年，均已啟用硬碟加密。\n2. 設備若不慎遺失或遭竊，須於 24 小時內通報資訊安全中心。\n3. 資安中心緊急聯絡分機為 8899，並同步通知直屬主管。\n4. 員工辦理離職前 3 個工作日，須歸還筆電、充電器與門禁卡。\n5. 嚴禁私自安裝未授權軟體或關閉防毒防護機制。"
+    },
+    {
+      "id": "handwritten",
+      "type_zh": "手寫 PDF",
+      "filename": "04_手寫檔_主管會議交辦紀錄.pdf",
+      "kb_id": "kb-pdf-cases",
+      "acl_groups": [
+        "engineering",
+        "all"
+      ],
+      "has_text_layer": false,
+      "expected_fast_path": false,
+      "query": "第三季系統升級預計幾月幾日上線？資料庫備份保留幾天？負責人是誰？",
+      "key_facts": [
+        "MEET-2026-04",
+        "8",
+        "15",
+        "90",
+        "200",
+        "7",
+        "30",
+        "林經理"
+      ],
+      "ground_truth_text": "1. 第三季系統升級定於 8 月 15 日正式上線。\n2. 資料庫每日異地備份保留期限改為 90 天。\n3. 壓力測試目標需達到每秒 200 筆請求。\n4. 資安稽核報告須於 7 月 30 日前送交總經理。\n5. 負責人為研發部林經理，每週五回報進度。"
+    }
+  ]
+}

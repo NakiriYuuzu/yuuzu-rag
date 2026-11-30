@@ -1,0 +1,108 @@
+# syntax=docker/dockerfile:1.7
+# Multi-OCR parser images layered on the official docling-serve images (CentOS Stream 9, dnf).
+#   docker build -f Dockerfile.docling --target cpu -t yuuzu-docling-serve:cpu .
+#   docker build -f Dockerfile.docling --target gpu -t yuuzu-docling-serve:gpu .
+#
+# Strict non-Chinese model-origin compliance:
+# - Upstream RapidOCR weights are deleted in both targets.
+# - Supported engines:
+#     * nemotron_parse  : NVIDIA Nemotron-3.5-Parse 0.631B (OpenMDW-1.1, GPU BF16 1.6GB VRAM / CPU)
+#     * tesseract_best  : Google Tesseract + tessdata_best 13MB float LSTM (Apache 2.0, CPU)
+#     * tesseract       : Google Tesseract + tessdata_fast 2.3MB LSTM (Apache 2.0, CPU fast)
+#     * tesserocr       : Google libtesseract C++ in-process binding (Apache 2.0, CPU)
+#     * ndlocr_lite     : Japan NDL NDLOCR-Lite v2 pure-CPU ONNX (CC-BY-4.0, both stages; GPU stage uses it
+#                         for vertical-writing pages that nemotron_parse leaves empty)
+#     * easyocr         : JaidedAI CRAFT + CRNN (Apache 2.0, GPU / CPU)
+#     * granite_docling / granite_vision / smoldocling / vlm_api : Docling VLM pipelines
+ARG DOCLING_CPU_IMAGE=quay.io/docling-project/docling-serve-cpu:latest
+ARG DOCLING_GPU_IMAGE=quay.io/docling-project/docling-serve-cu128:latest
+
+FROM ${DOCLING_CPU_IMAGE} AS cpu
+USER 0
+RUN dnf install -y --nodocs --setopt=install_weak_deps=False \
+        tesseract tesseract-langpack-eng tesseract-langpack-chi_tra \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf \
+    && mkdir -p /usr/share/tesseract/tessdata_best \
+    && cp -a /usr/share/tesseract/tessdata/configs /usr/share/tesseract/tessdata/tessconfigs /usr/share/tesseract/tessdata/osd.traineddata /usr/share/tesseract/tessdata_best/ \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/chi_tra.traineddata \
+        -o /usr/share/tesseract/tessdata_best/chi_tra.traineddata \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/chi_tra_vert.traineddata \
+        -o /usr/share/tesseract/tessdata_best/chi_tra_vert.traineddata \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata \
+        -o /usr/share/tesseract/tessdata_best/eng.traineddata \
+    && pip install --no-cache-dir --no-deps timm \
+    && python3 -m venv /opt/ndlocr-venv \
+    && /opt/ndlocr-venv/bin/pip install --no-cache-dir --no-deps ndlocr-lite \
+    && /opt/ndlocr-venv/bin/pip install --no-cache-dir \
+        ordered-set lxml networkx dill pyparsing reportlab pypdfium2 pypdf \
+        markdown-it-py onnxruntime opencv-python-headless pillow PyYAML tqdm numpy \
+    && find "${DOCLING_SERVE_ARTIFACTS_PATH}" -maxdepth 1 -iname '*rapidocr*' -exec rm -rf {} + \
+    && test -f /usr/share/tesseract/tessdata/chi_tra.traineddata \
+    && test -f /usr/share/tesseract/tessdata_best/chi_tra.traineddata \
+    && test -f /usr/share/tesseract/tessdata_best/eng.traineddata \
+    && test -x /opt/ndlocr-venv/bin/ndlocr-lite
+COPY docker/ocr_gateway.py /opt/app-root/src/ocr_gateway.py
+RUN chown 1001:0 /opt/app-root/src/ocr_gateway.py
+USER 1001
+ENV TESSDATA_PREFIX=/usr/share/tesseract/tessdata/ \
+    TESSDATA_BEST_DIR=/usr/share/tesseract/tessdata_best \
+    NDLOCR_LITE_BIN=/opt/ndlocr-venv/bin/ndlocr-lite \
+    HF_HOME=/opt/app-root/src/.cache/huggingface \
+    OMP_THREAD_LIMIT=1 \
+    OMP_NUM_THREADS=4 \
+    TORCH_NUM_THREADS=8 \
+    DOCLING_NUM_THREADS=4 \
+    DOCLING_SERVE_LOAD_MODELS_AT_BOOT=false \
+    DOCLING_SERVE_SYNC_POLL_INTERVAL=1 \
+    DOCLING_SERVE_ENG_LOC_SHARE_MODELS=true \
+    DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true \
+    DOCLING_SERVE_DEFAULT_OCR_PRESET=tesseract \
+    DOCLING_SERVE_ALLOWED_OCR_PRESETS=tesseract,tesserocr,easyocr \
+    DOCLING_SERVE_DEFAULT_OCR_KIND=tesseract \
+    DOCLING_SERVE_ALLOWED_OCR_KINDS=tesseract,tesserocr,easyocr
+EXPOSE 5001
+CMD ["uvicorn", "ocr_gateway:app", "--host", "0.0.0.0", "--port", "5001"]
+
+FROM ${DOCLING_GPU_IMAGE} AS gpu
+USER 0
+RUN dnf install -y --nodocs --setopt=install_weak_deps=False \
+        tesseract tesseract-langpack-eng tesseract-langpack-chi_tra \
+    && dnf clean all \
+    && rm -rf /var/cache/dnf \
+    && mkdir -p /usr/share/tesseract/tessdata_best \
+    && cp -a /usr/share/tesseract/tessdata/configs /usr/share/tesseract/tessdata/tessconfigs /usr/share/tesseract/tessdata/osd.traineddata /usr/share/tesseract/tessdata_best/ \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/chi_tra.traineddata \
+        -o /usr/share/tesseract/tessdata_best/chi_tra.traineddata \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/chi_tra_vert.traineddata \
+        -o /usr/share/tesseract/tessdata_best/chi_tra_vert.traineddata \
+    && curl -fsSL https://raw.githubusercontent.com/tesseract-ocr/tessdata_best/main/eng.traineddata \
+        -o /usr/share/tesseract/tessdata_best/eng.traineddata \
+    && pip install --no-cache-dir --no-deps timm \
+    && find "${DOCLING_SERVE_ARTIFACTS_PATH}" -maxdepth 1 -iname '*rapidocr*' -exec rm -rf {} + \
+    && test -f /usr/share/tesseract/tessdata_best/chi_tra.traineddata \
+    && test -f /usr/share/tesseract/tessdata_best/eng.traineddata
+RUN python3 -m venv /opt/ndlocr-venv \
+    && /opt/ndlocr-venv/bin/pip install --no-cache-dir --no-deps ndlocr-lite \
+    && /opt/ndlocr-venv/bin/pip install --no-cache-dir \
+        ordered-set lxml networkx dill pyparsing reportlab pypdfium2 pypdf \
+        markdown-it-py onnxruntime opencv-python-headless pillow PyYAML tqdm numpy \
+    && test -x /opt/ndlocr-venv/bin/ndlocr-lite
+COPY docker/ocr_gateway.py /opt/app-root/src/ocr_gateway.py
+RUN chown 1001:0 /opt/app-root/src/ocr_gateway.py
+USER 1001
+# Nemotron-3.5-Parse, Granite-Docling, EasyOCR and NDLOCR-Lite weights live under /opt/app-root/src/.cache.
+ENV TESSDATA_PREFIX=/usr/share/tesseract/tessdata/ \
+    TESSDATA_BEST_DIR=/usr/share/tesseract/tessdata_best \
+    NDLOCR_LITE_BIN=/opt/ndlocr-venv/bin/ndlocr-lite \
+    HF_HOME=/opt/app-root/src/.cache/huggingface \
+    DOCLING_SERVE_LOAD_MODELS_AT_BOOT=false \
+    DOCLING_SERVE_SYNC_POLL_INTERVAL=1 \
+    DOCLING_SERVE_ENG_LOC_SHARE_MODELS=true \
+    DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true \
+    DOCLING_SERVE_DEFAULT_OCR_PRESET=easyocr \
+    DOCLING_SERVE_ALLOWED_OCR_PRESETS=easyocr,tesseract,tesserocr \
+    DOCLING_SERVE_DEFAULT_OCR_KIND=easyocr \
+    DOCLING_SERVE_ALLOWED_OCR_KINDS=easyocr,tesseract,tesserocr
+EXPOSE 5001
+CMD ["uvicorn", "ocr_gateway:app", "--host", "0.0.0.0", "--port", "5001"]

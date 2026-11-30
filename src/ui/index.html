@@ -1,0 +1,657 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>yuuzu-rag · RAG 工作台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/ui/styles.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.8"/><path d="M4.5 5.5v13c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-13"/><path d="M4.5 12c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3 2.5 7.8 12 12.6l9.5-4.8L12 3Z"/><path d="m2.5 12.2 9.5 4.8 9.5-4.8"/><path d="m2.5 16.6 9.5 4.8 9.5-4.8"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20.5 11.6a8 8 0 0 1-11.7 7.1L3.5 20l1.4-4.7a8 8 0 1 1 15.6-3.7Z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.35-5.65"/><path d="M20 4v5h-5"/></symbol>
+  <symbol id="i-upload" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m7 8.5 5-4.5 5 4.5"/><path d="M4 14.5v4A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5v-4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8l-5-5Z"/><path d="M14 3v5h5"/><path d="M9 13h6M9 17h4"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h8"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M10 11v6M14 11v6"/><path d="m6 7 1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4.5A1.5 1.5 0 0 1 10.5 3h3A1.5 1.5 0 0 1 15 4.5V7"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M17.5 6.5l-11 11M6.5 6.5l11 11"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.2 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0Z"/><path d="M12 9.5v4M12 17h.01"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 16v-4.5M12 8h.01"/></symbol>
+  <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
+  <symbol id="i-chevron-down" viewBox="0 0 24 24"><path d="m6 9.5 6 6 6-6"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M21 3 10.5 13.5"/><path d="M21 3 14.5 21l-4-7.5L3 9.5 21 3Z"/></symbol>
+  <symbol id="i-save" viewBox="0 0 24 24"><path d="M5 3.5h11l4.5 4.5v11a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5Z"/><path d="M7.5 3.5v4.5h7.5"/><path d="M7.5 20.5v-6.5h9v6.5"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="2"/><path d="M10 10h4v4h-4z"/><path d="M9.5 3v3.5M14.5 3v3.5M9.5 17.5V21M14.5 17.5V21M3 9.5h3.5M3 14.5h3.5M17.5 9.5H21M17.5 14.5H21"/></symbol>
+  <symbol id="i-activity" viewBox="0 0 24 24"><path d="M3 12h4l2.5-6.5 5 13L17 12h4"/></symbol>
+  <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5M15 3v5"/><path d="M6.5 8h11v3.5a5.5 5.5 0 0 1-11 0V8Z"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.1 7.5 9.5 4.3-1.4 7.5-4.9 7.5-9.5V6L12 3Z"/></symbol>
+  <symbol id="i-filter" viewBox="0 0 24 24"><path d="M3.5 5h17l-6.5 7.5V19l-4 2v-8.5L3.5 5Z"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3.5 7A2 2 0 0 1 5.5 5h3.7l2 2.5h7.3a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7Z"/><path d="M12 11v6M9 14h6"/></symbol>
+  <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3.8"/><path d="M4.5 20.5a7.5 7.5 0 0 1 15 0"/></symbol>
+  <symbol id="i-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 4.5V8M9 13.5h.01M15 13.5h.01M9.5 17h5"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8v14.4a.8.8 0 0 0 1.2.7l11.3-7.2a.8.8 0 0 0 0-1.4L8.7 4.1a.8.8 0 0 0-1.2.7Z"/></symbol>
+  <symbol id="i-eraser" viewBox="0 0 24 24"><path d="m8 20-4.3-4.3a1.5 1.5 0 0 1 0-2.1L13.6 3.7a1.5 1.5 0 0 1 2.1 0l4.6 4.6a1.5 1.5 0 0 1 0 2.1L10.4 20"/><path d="M8 20h12.5"/><path d="m8.5 9 6.5 6.5"/></symbol>
+  <symbol id="i-quote" viewBox="0 0 24 24"><path d="M6 3.5h12a1 1 0 0 1 1 1V21l-7-4.2L5 21V4.5a1 1 0 0 1 1-1Z"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4.5L19.3 9.2a2 2 0 0 0 0-2.8l-1.7-1.7a2 2 0 0 0-2.8 0L4 15.5V20Z"/><path d="m13.5 6.5 4 4"/></symbol>
+  <symbol id="i-hash" viewBox="0 0 24 24"><path d="M5 9h14M5 15h14M10 4 8 20M16 4l-2 16"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/><circle cx="9" cy="6" r="2.2"/><circle cx="15" cy="12" r="2.2"/><circle cx="10" cy="18" r="2.2"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11"/><path d="m7.5 11.5 4.5 4.5 4.5-4.5"/><path d="M4 17.5v2A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5v-2"/></symbol>
+  <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4h6v6"/><path d="M10 14 20 4"/><path d="M18 13v5.5A1.5 1.5 0 0 1 16.5 20h-11A1.5 1.5 0 0 1 4 18.5v-11A1.5 1.5 0 0 1 5.5 6H11"/></symbol>
+</svg>
+
+<div class="app">
+  <header class="topbar">
+    <a class="brand" href="#datasets" aria-label="yuuzu-rag 首頁">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="20" rx="6" class="bm-bg"/><path d="M7 8.5h10M7 12h7M7 15.5h4" class="bm-ink"/><circle cx="16.5" cy="15.5" r="1.6" class="bm-dot"/></svg>
+      </span>
+      <span class="brand-text"><span class="brand-name">yuuzu-rag</span><span class="brand-sub">RAG 工作台</span></span>
+    </a>
+    <div class="statusbar" id="statusbar" role="status" aria-live="polite">
+      <div class="stat" id="st-health"><svg class="icon" aria-hidden="true"><use href="#i-activity"></use></svg><span class="stat-label">健康</span><span class="dot"></span><span class="stat-value">—</span></div>
+      <div class="stat" id="st-device"><svg class="icon" aria-hidden="true"><use href="#i-cpu"></use></svg><span class="stat-label">裝置</span><span class="stat-value">—</span></div>
+      <div class="stat" id="st-qdrant"><svg class="icon" aria-hidden="true"><use href="#i-server"></use></svg><span class="stat-label">Qdrant</span><span class="dot"></span><span class="stat-value">—</span></div>
+      <div class="stat stat-providers" id="st-providers"><svg class="icon" aria-hidden="true"><use href="#i-plug"></use></svg><span class="stat-label">Providers</span><span class="provider-list"></span></div>
+    </div>
+    <div class="topbar-actions">
+      <span class="updated" id="st-updated" title="最後更新時間"></span>
+      <button class="btn btn-default btn-sm" id="btn-refresh" type="button" title="重新整理狀態與資料">
+        <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重新整理</span>
+      </button>
+    </div>
+  </header>
+
+  <nav class="rail" aria-label="工作區">
+    <a class="rail-item" href="#datasets" data-ws="datasets"><svg class="icon" aria-hidden="true"><use href="#i-db"></use></svg><span>知識庫</span></a>
+    <a class="rail-item" href="#chunks" data-ws="chunks"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span>片段</span></a>
+    <a class="rail-item" href="#retrieval" data-ws="retrieval"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg><span>檢索測試</span></a>
+    <a class="rail-item" href="#chat" data-ws="chat"><svg class="icon" aria-hidden="true"><use href="#i-chat"></use></svg><span>問答</span></a>
+    <a class="rail-item" href="#settings" data-ws="settings"><svg class="icon" aria-hidden="true"><use href="#i-sliders"></use></svg><span>設定</span></a>
+  </nav>
+
+  <main class="main">
+    <!-- ============================== 知識庫與文件 ============================== -->
+    <section class="ws ws-datasets" id="ws-datasets" data-ws="datasets" aria-labelledby="h-datasets" hidden>
+      <aside class="card kb-panel">
+        <div class="card-head">
+          <h2 class="card-title" id="h-datasets">知識庫</h2>
+          <span class="badge" id="kb-total">0</span>
+        </div>
+        <form class="kb-create" id="kb-create-form" autocomplete="off">
+          <label class="field-label" for="kb-create-input">建立 / 切換知識庫</label>
+          <div class="input-group">
+            <input class="input mono" id="kb-create-input" name="kb_id" placeholder="例如 kb-demo" spellcheck="false" maxlength="128">
+            <button class="btn btn-primary btn-sm" type="submit" title="切換至此 kb_id；新 kb_id 於首次上傳時建立">
+              <svg class="icon" aria-hidden="true"><use href="#i-folder-plus"></use></svg><span>切換</span>
+            </button>
+          </div>
+          <p class="hint">輸入新的 <code>kb_id</code> 後直接上傳文件即會建立。</p>
+        </form>
+        <div class="kb-list" id="kb-list" role="listbox" aria-label="知識庫清單"></div>
+      </aside>
+
+      <div class="ws-scroll">
+        <div class="page-head">
+          <div>
+            <div class="eyebrow">知識庫與文件</div>
+            <h1 class="page-title"><span class="mono" id="ds-kb-title">尚未選擇知識庫</span></h1>
+            <p class="page-sub" id="ds-kb-sub">從左側選擇知識庫，或輸入新的 kb_id。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-default btn-sm" type="button" id="ds-open-chunks" disabled>
+              <svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg><span>片段管理</span>
+            </button>
+          </div>
+        </div>
+
+        <details class="card upload-card" id="upload-card" open>
+          <summary class="card-head">
+            <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg>文件上傳</span>
+            <span class="card-meta">.pdf · .docx · .md · .txt<svg class="icon chev" aria-hidden="true"><use href="#i-chevron-down"></use></svg></span>
+          </summary>
+          <form class="upload-body" id="upload-form" autocomplete="off">
+            <label class="dropzone" id="dropzone" tabindex="0">
+              <input type="file" id="upload-file" accept=".pdf,.docx,.md,.txt" hidden>
+              <span class="dz-icon"><svg class="icon icon-lg" aria-hidden="true"><use href="#i-upload"></use></svg></span>
+              <span class="dz-title" id="dz-title">拖放檔案至此，或<span class="link">點擊選擇檔案</span></span>
+              <span class="dz-sub" id="dz-sub">支援 PDF、DOCX、Markdown、純文字</span>
+            </label>
+            <div class="form-grid">
+              <div class="field field-wide">
+                <label class="field-label">acl_groups <span class="req">*</span></label>
+                <div id="upload-acl" data-label="acl_groups"></div>
+              </div>
+              <div class="field">
+                <label class="field-label" for="upload-template">template_type</label>
+                <input class="input mono" id="upload-template" value="general" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label" for="upload-date">effective_date</label>
+                <input class="input mono" id="upload-date" type="date">
+              </div>
+            </div>
+            <div class="upload-foot">
+              <label class="checkbox"><input type="checkbox" id="upload-replace" checked><span>replace_existing</span><span class="hint">同檔名覆蓋舊版</span></label>
+              <button class="btn btn-primary" type="submit" id="upload-submit">
+                <svg class="icon" aria-hidden="true"><use href="#i-upload"></use></svg><span>上傳並解析</span>
+              </button>
+            </div>
+            <div class="upload-result" id="upload-result" hidden></div>
+          </form>
+        </details>
+
+        <div class="card docs-card">
+          <div class="card-head">
+            <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>文件清單<span class="badge" id="docs-count">0</span></span>
+            <button class="btn btn-ghost btn-sm" type="button" id="docs-refresh" title="重新載入文件清單">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重新載入</span>
+            </button>
+          </div>
+          <div class="table-wrap">
+            <table class="table docs-table">
+              <thead>
+                <tr><th>檔名</th><th class="num">Chunk 數（啟用/總計）</th><th>ACL 群組</th><th>範本與生效日</th><th>Doc ID</th><th class="actions">操作</th></tr>
+              </thead>
+              <tbody id="docs-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================== 片段檢視與編輯 ============================== -->
+    <section class="ws ws-chunks" id="ws-chunks" data-ws="chunks" aria-label="片段檢視與編輯" hidden>
+      <div class="card filterbar">
+        <div class="fb-group">
+          <label class="field-label" for="ck-kb">知識庫</label>
+          <select class="input select mono" id="ck-kb"></select>
+        </div>
+        <div class="fb-group fb-doc">
+          <label class="field-label" for="ck-doc">文件</label>
+          <select class="input select" id="ck-doc"><option value="">全部文件</option></select>
+        </div>
+        <div class="fb-group fb-grow">
+          <label class="field-label" for="ck-filter">本頁篩選</label>
+          <div class="input-icon">
+            <svg class="icon" aria-hidden="true"><use href="#i-filter"></use></svg>
+            <input class="input" id="ck-filter" placeholder="篩選本頁內容、標題、ACL…" spellcheck="false">
+          </div>
+        </div>
+        <div class="fb-group fb-pager">
+          <span class="field-label">分頁</span>
+          <div class="pager">
+            <button class="btn btn-default btn-sm" type="button" id="ck-prev"><svg class="icon" aria-hidden="true"><use href="#i-chevron-left"></use></svg><span>上一頁</span></button>
+            <span class="pager-info mono" id="ck-pageinfo">offset 0</span>
+            <button class="btn btn-default btn-sm" type="button" id="ck-next"><span>下一頁</span><svg class="icon" aria-hidden="true"><use href="#i-chevron-right"></use></svg></button>
+          </div>
+        </div>
+      </div>
+      <div class="inspector">
+        <div class="card chunk-list-card">
+          <div class="card-head">
+            <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>Chunks<span class="badge" id="ck-count">0</span></span>
+            <span class="card-meta" id="ck-hasmore">has_more: —</span>
+          </div>
+          <div class="chunk-list" id="ck-list" role="listbox" aria-label="Chunk 清單"></div>
+        </div>
+        <div class="card chunk-detail-card" id="ck-detail"></div>
+      </div>
+    </section>
+
+    <!-- ============================== 檢索測試 ============================== -->
+    <section class="ws ws-retrieval" id="ws-retrieval" data-ws="retrieval" aria-label="檢索測試" hidden>
+      <form class="card config-panel" id="rt-form" autocomplete="off">
+        <div class="card-head"><span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>檢索設定</span></div>
+        <div class="config-body">
+          <div class="field">
+            <label class="field-label">user_groups</label>
+            <div id="rt-groups" data-label="user_groups"></div>
+            <div class="preset-row" id="rt-presets"></div>
+          </div>
+          <div class="field">
+            <span class="field-label">kb_ids</span>
+            <div class="scope" id="rt-scope"></div>
+            <button class="btn btn-ghost btn-xs" type="button" id="rt-empty-scope" title="以 kb_ids: [] 送出，驗證空範圍不回傳任何結果">
+              <svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg><span>顯式空陣列 <code>[]</code> 測試</span>
+            </button>
+          </div>
+          <div class="field">
+            <div class="field-label-row"><label class="field-label" for="rt-threshold">score_threshold</label><output class="mono range-value" id="rt-threshold-out" for="rt-threshold">0.35</output></div>
+            <input class="range" type="range" id="rt-threshold" min="0" max="1" step="0.05" value="0.35">
+          </div>
+          <div class="field-pair">
+            <div class="field">
+              <label class="field-label" for="rt-topk">top_k <span class="hint">1–50</span></label>
+              <input class="input mono" type="number" id="rt-topk" min="1" max="50" step="1" value="5">
+            </div>
+            <div class="field">
+              <label class="field-label" for="rt-candk">candidate_k <span class="hint">20–200</span></label>
+              <input class="input mono" type="number" id="rt-candk" min="20" max="200" step="1" value="20">
+            </div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="rt-query">查詢 <span class="req">*</span></label>
+            <textarea class="input textarea" id="rt-query" rows="4" placeholder="輸入要測試的問題…"></textarea>
+          </div>
+        </div>
+        <div class="config-foot">
+          <span class="kbd-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> 執行</span>
+          <button class="btn btn-primary" type="submit" id="rt-submit"><svg class="icon" aria-hidden="true"><use href="#i-play"></use></svg><span>執行檢索</span></button>
+        </div>
+      </form>
+      <div class="ws-scroll results-pane">
+        <div class="summary-bar card" id="rt-summary">
+          <div class="sum-item"><span class="sum-label">total_hits</span><span class="sum-value mono" id="rt-sum-hits">—</span></div>
+          <div class="sum-item"><span class="sum-label">實際耗時</span><span class="sum-value mono" id="rt-sum-ms">—</span></div>
+          <div class="sum-item"><span class="sum-label">suggest_expand_kb</span><span class="sum-value mono" id="rt-sum-expand">—</span></div>
+          <div class="sum-item sum-grow"><span class="sum-label">送出範圍</span><span class="sum-value mono ellipsis" id="rt-sum-scope">—</span></div>
+        </div>
+        <div class="banner banner-warn" id="rt-expand-banner" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-alert"></use></svg>
+          <div class="banner-text"><strong>指定的知識庫中查無結果。</strong><span>系統建議 <code>suggest_expand_kb=true</code>：放寬至所有已授權知識庫可能找到相關內容。</span></div>
+          <button class="btn btn-warn btn-sm" type="button" id="rt-expand-btn"><svg class="icon" aria-hidden="true"><use href="#i-expand"></use></svg><span>放寬為全部知識庫再測一次</span></button>
+        </div>
+        <details class="request-preview" id="rt-request" hidden><summary>請求 JSON</summary><pre class="code" id="rt-request-body"></pre></details>
+        <div class="results" id="rt-results"></div>
+      </div>
+    </section>
+
+    <!-- ============================== 問答與引用 ============================== -->
+    <section class="ws ws-chat" id="ws-chat" data-ws="chat" aria-label="問答與引用" hidden>
+      <div class="card config-panel chat-settings">
+        <div class="card-head"><span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-chat"></use></svg>對話設定</span></div>
+        <div class="config-body">
+          <div class="field">
+            <label class="field-label">user_groups</label>
+            <div id="ch-groups" data-label="user_groups"></div>
+            <div class="preset-row" id="ch-presets"></div>
+          </div>
+          <div class="field">
+            <span class="field-label">kb_ids</span>
+            <div class="scope" id="ch-scope"></div>
+          </div>
+          <div class="field">
+            <label class="field-label" for="ch-topk">top_k <span class="hint">1–50</span></label>
+            <input class="input mono" type="number" id="ch-topk" min="1" max="50" step="1" value="5">
+          </div>
+          <div class="field">
+            <div class="field-label-row"><label class="field-label" for="ch-threshold">score_threshold</label><output class="mono range-value" id="ch-threshold-out" for="ch-threshold">0.35</output></div>
+            <input class="range" type="range" id="ch-threshold" min="0" max="1" step="0.05" value="0.35">
+          </div>
+        </div>
+        <div class="config-foot">
+          <button class="btn btn-default btn-block" type="button" id="ch-clear"><svg class="icon" aria-hidden="true"><use href="#i-eraser"></use></svg><span>清除對話</span></button>
+        </div>
+      </div>
+      <div class="card conversation">
+        <div class="messages" id="ch-messages" aria-live="polite"></div>
+        <form class="composer" id="ch-form" autocomplete="off">
+          <textarea class="input textarea composer-input" id="ch-input" rows="2" placeholder="輸入問題，Enter 送出，Shift + Enter 換行"></textarea>
+          <button class="btn btn-primary composer-send" type="submit" id="ch-send" title="送出"><svg class="icon" aria-hidden="true"><use href="#i-send"></use></svg><span>送出</span></button>
+        </form>
+      </div>
+      <aside class="card citation-panel">
+        <div class="card-head">
+          <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-quote"></use></svg>引用檢視器</span>
+          <span class="badge" id="ch-cite-count">0</span>
+        </div>
+        <div class="citation-list" id="ch-citations"></div>
+      </aside>
+    </section>
+
+    <!-- ============================== 模型與系統設定 ============================== -->
+    <section class="ws ws-settings" id="ws-settings" data-ws="settings" aria-label="模型與系統設定" hidden>
+      <form class="ws-scroll settings-form" id="set-form" autocomplete="off">
+        <div class="page-head settings-head">
+          <div>
+            <div class="eyebrow">系統與模型組態</div>
+            <h1 class="page-title">模型、解析器與 OCR 設定</h1>
+            <p class="page-sub" id="set-sub">可即時指定 LLM、Embedding、Reranker、解析器與 OCR 引擎並熱重載；未修改的本機 ONNX 模型會直接沿用不重載。</p>
+          </div>
+          <div class="page-actions">
+            <button class="btn btn-default btn-sm" type="button" id="set-reload">
+              <svg class="icon" aria-hidden="true"><use href="#i-refresh"></use></svg><span>重載目前設定</span>
+            </button>
+            <button class="btn btn-primary" type="submit" id="set-save">
+              <svg class="icon" aria-hidden="true"><use href="#i-save"></use></svg><span>套用並熱重載</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="settings-grid">
+          <!-- Card 1: Compute Device & Qdrant -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-cpu"></use></svg>運算裝置與向量庫</span>
+              <span class="badge badge-primary" id="set-device-badge">—</span>
+            </div>
+            <div class="card-body settings-fields">
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-device">COMPUTE_DEVICE</label>
+                  <select class="input select mono" id="set-device">
+                    <option value="auto">auto</option>
+                    <option value="cpu">cpu</option>
+                    <option value="cuda">cuda</option>
+                    <option value="mps">mps</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-cache-cap">查詢嵌入快取容量</label>
+                  <input class="input mono" type="number" id="set-cache-cap" min="0" max="100000" step="1">
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-qdrant-col">QDRANT_COLLECTION</label>
+                <input class="input mono" id="set-qdrant-col" spellcheck="false">
+                <span class="hint">切換 Embedding 維度（如 768 ↔ 1536）時請改用對應維度的新集合名稱。</span>
+              </div>
+              <div class="settings-meta" id="set-runtime-meta"></div>
+            </div>
+          </div>
+
+          <!-- Card 2: LLM -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-chat"></use></svg>語言模型（LLM）</span>
+              <span class="badge" id="set-llm-key-badge">API Key</span>
+            </div>
+            <div class="card-body settings-fields">
+              <div class="field">
+                <label class="field-label" for="set-llm-preset">快速套用合規模型</label>
+                <select class="input select" id="set-llm-preset"><option value="">— 選擇預設模型 —</option></select>
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-llm-model">LLM_MODEL <span class="req">*</span></label>
+                <input class="input mono" id="set-llm-model" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-llm-url">LLM_BASE_URL <span class="req">*</span></label>
+                <input class="input mono" id="set-llm-url" spellcheck="false" placeholder="請輸入 OpenAI 相容端點網址">
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-llm-key">LLM_API_KEY</label>
+                <input class="input mono" type="password" id="set-llm-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+              </div>
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-llm-temp">temperature <span class="hint">0.0–2.0</span></label>
+                  <input class="input mono" type="number" id="set-llm-temp" min="0" max="2" step="0.05">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-llm-timeout">timeout (秒)</label>
+                  <input class="input mono" type="number" id="set-llm-timeout" min="1" max="600" step="1">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 3: Embedding -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-layers"></use></svg>嵌入模型（Embedding）</span>
+              <span class="badge" id="set-emb-key-badge">local</span>
+            </div>
+            <div class="card-body settings-fields">
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-emb-provider">EMBEDDING_PROVIDER</label>
+                  <select class="input select mono" id="set-emb-provider">
+                    <option value="local">local (本機 ONNX)</option>
+                    <option value="openai_compatible">openai_compatible (API)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-emb-preset">快速套用合規模型</label>
+                  <select class="input select" id="set-emb-preset"><option value="">— 選擇預設 —</option></select>
+                </div>
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-emb-model">EMBEDDING_MODEL <span class="req">*</span></label>
+                <input class="input mono" id="set-emb-model" spellcheck="false">
+              </div>
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-emb-dim">EMBEDDING_DIM <span class="req">*</span></label>
+                  <input class="input mono" type="number" id="set-emb-dim" min="1" max="8192" step="1">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-emb-batch">EMBEDDING_BATCH_SIZE</label>
+                  <input class="input mono" type="number" id="set-emb-batch" min="1" max="256" step="1">
+                </div>
+              </div>
+              <div class="field" id="set-emb-url-wrap">
+                <label class="field-label" for="set-emb-url">EMBEDDING_BASE_URL</label>
+                <input class="input mono" id="set-emb-url" spellcheck="false" placeholder="請輸入 Embedding API 端點網址">
+              </div>
+              <div class="field" id="set-emb-key-wrap">
+                <label class="field-label" for="set-emb-key">EMBEDDING_API_KEY</label>
+                <input class="input mono" type="password" id="set-emb-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+              </div>
+              <div class="field" id="set-emb-cache-wrap">
+                <label class="field-label" for="set-emb-cache">EMBEDDING_CACHE_DIR</label>
+                <input class="input mono" id="set-emb-cache" spellcheck="false">
+              </div>
+              <label class="checkbox plain" id="set-emb-senddim-wrap">
+                <input type="checkbox" id="set-emb-senddim"><span>傳送 OpenAI <code>dimensions</code> 欄位</span>
+              </label>
+            </div>
+          </div>
+
+          <!-- Card 4: Reranker -->
+          <div class="card">
+            <div class="card-head">
+              <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-search"></use></svg>重排模型（Reranker）</span>
+              <span class="badge" id="set-rr-key-badge">local</span>
+            </div>
+            <div class="card-body settings-fields">
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-rr-provider">RERANKER_PROVIDER</label>
+                  <select class="input select mono" id="set-rr-provider">
+                    <option value="local">local (本機 ONNX)</option>
+                    <option value="custom_api">custom_api (API)</option>
+                    <option value="none">none (停用重排)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-rr-preset">快速套用合規模型</label>
+                  <select class="input select" id="set-rr-preset"><option value="">— 選擇預設 —</option></select>
+                </div>
+              </div>
+              <div class="field" id="set-rr-model-wrap">
+                <label class="field-label" for="set-rr-model">RERANKER_MODEL</label>
+                <input class="input mono" id="set-rr-model" spellcheck="false">
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-rr-threshold">預設 score_threshold</label>
+                <input class="input mono" type="number" id="set-rr-threshold" min="-10" max="10" step="0.05">
+              </div>
+              <div class="field" id="set-rr-url-wrap">
+                <label class="field-label" for="set-rr-url">RERANKER_BASE_URL</label>
+                <input class="input mono" id="set-rr-url" spellcheck="false" placeholder="請輸入 Reranker API 端點網址">
+              </div>
+              <div class="field" id="set-rr-key-wrap">
+                <label class="field-label" for="set-rr-key">RERANKER_API_KEY</label>
+                <input class="input mono" type="password" id="set-rr-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+              </div>
+              <div class="field" id="set-rr-cache-wrap">
+                <label class="field-label" for="set-rr-cache">RERANKER_CACHE_DIR</label>
+                <input class="input mono" id="set-rr-cache" spellcheck="false">
+              </div>
+            </div>
+          </div>
+
+          <!-- Card 5: Parser, OCR & Sparse -->
+          <div class="card settings-wide">
+            <div class="card-head">
+              <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>文件解析、OCR 與稀疏向量</span>
+              <span class="card-meta">合規限制：禁止 RapidOCR 與中國系模型</span>
+            </div>
+            <div class="card-body settings-fields">
+              <div class="settings-row-4">
+                <div class="field">
+                  <label class="field-label" for="set-parser-provider">PARSER_PROVIDER</label>
+                  <select class="input select mono" id="set-parser-provider">
+                    <option value="docling_serve">docling_serve (OCR + 表格)</option>
+                    <option value="native">native (純 Rust 電子檔)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-sparse-provider">SPARSE_PROVIDER</label>
+                  <select class="input select mono" id="set-sparse-provider">
+                    <option value="cjk_ngram">cjk_ngram (規則雙字組)</option>
+                    <option value="cjk_jieba">cjk_jieba (結巴分詞)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-max-chars">PARSER_MAX_CHUNK_CHARS</label>
+                  <input class="input mono" type="number" id="set-max-chars" min="64" max="20000" step="50">
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-overlap-chars">PARSER_CHUNK_OVERLAP_CHARS</label>
+                  <input class="input mono" type="number" id="set-overlap-chars" min="0" max="10000" step="10">
+                </div>
+              </div>
+
+              <div class="settings-docling" id="set-docling-panel">
+                <div class="settings-row-2">
+                  <div class="field">
+                    <label class="field-label" for="set-docling-url">DOCLING_SERVE_URL</label>
+                    <input class="input mono" id="set-docling-url" spellcheck="false" placeholder="請輸入 Docling / OCR Gateway 網址（含連接埠）">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="set-docling-engine">DOCLING_OCR_ENGINE（100% 非中系 OCR 模型）</label>
+                    <select class="input select" id="set-docling-engine">
+                      <option value="nemotron_parse">nemotron_parse — NVIDIA Nemotron-3.5-Parse 0.631B (GPU 首選：橫排印刷·表格·拍照)</option>
+                      <option value="tesseract_best">tesseract_best — Tesseract tessdata_best LSTM (CPU，僅適合乾淨印刷件)</option>
+                      <option value="tesseract">tesseract — Tesseract Fast (CPU 極速)</option>
+                      <option value="tesserocr">tesserocr — libtesseract C++ (CPU)</option>
+                      <option value="ndlocr_lite">ndlocr_lite — 日本 NDL NDLOCR-Lite ONNX (CPU 首選，含縱排)</option>
+                      <option value="easyocr">easyocr — EasyOCR CRAFT+CRNN (GPU / CPU)</option>
+                      <option value="granite_docling">granite_docling — IBM Granite-Docling 258M (VLM)</option>
+                      <option value="granite_vision">granite_vision — IBM Granite-Vision 3.3 2B (VLM)</option>
+                      <option value="smoldocling">smoldocling — SmolDocling 256M (VLM)</option>
+                      <option value="vlm_api">vlm_api — OpenAI 相容 Vision LLM OCR (0 本機 VRAM)</option>
+                      <option value="hybrid">hybrid — 本機優先＋難頁升級 VLM</option>
+                      <option value="ocrmac">ocrmac — Apple Vision (macOS)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="settings-row-4">
+                  <div class="field" id="set-docling-lang-wrap">
+                    <label class="field-label" for="set-docling-lang">DOCLING_OCR_LANG</label>
+                    <input class="input mono" id="set-docling-lang" spellcheck="false" placeholder="chi_tra,eng 或 ch_tra,en">
+                  </div>
+                  <div class="field" id="set-docling-tmode-wrap">
+                    <label class="field-label" for="set-docling-tmode">DOCLING_TABLE_MODE</label>
+                    <select class="input select mono" id="set-docling-tmode">
+                      <option value="accurate">accurate</option>
+                      <option value="fast">fast</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="set-docling-scale">影像縮放倍率 <span class="hint">1.0–4.0</span></label>
+                    <input class="input mono" type="number" id="set-docling-scale" min="0.5" max="4" step="0.25" placeholder="2.0">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="set-docling-timeout">DOCLING_TIMEOUT_SECS</label>
+                    <input class="input mono" type="number" id="set-docling-timeout" min="10" max="1200" step="10">
+                  </div>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-docling-key">DOCLING_SERVE_API_KEY</label>
+                  <input class="input mono" type="password" id="set-docling-key" autocomplete="new-password" placeholder="選填，留空保留原值">
+                </div>
+                <div class="settings-vlm" id="set-vlm-panel" hidden>
+                  <div class="settings-vlm-head">Vision LLM OCR API 設定（vlm_api 送出每一頁；hybrid 只送本機判定辨識不佳的頁面）</div>
+                  <div class="settings-row-3">
+                    <div class="field">
+                      <label class="field-label" for="set-vlm-preset">快速套用合規 Vision 模型</label>
+                      <select class="input select" id="set-vlm-preset"><option value="">— 選擇合規 VLM OCR 模型 —</option></select>
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="set-vlm-model">DOCLING_VLM_API_MODEL <span class="req">*</span></label>
+                      <input class="input mono" id="set-vlm-model" spellcheck="false" placeholder="gemini-2.5-flash / gpt-4.1 / gemma3:12b">
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="set-vlm-url">DOCLING_VLM_API_URL <span class="req">*</span></label>
+                      <input class="input mono" id="set-vlm-url" spellcheck="false" placeholder="請輸入 OpenAI 相容 /v1 端點網址">
+                    </div>
+                  </div>
+                  <div class="settings-row-2">
+                    <div class="field">
+                      <label class="field-label" for="set-vlm-key">DOCLING_VLM_API_KEY <span class="badge" id="set-vlm-key-badge">選填</span></label>
+                      <input class="input mono" type="password" id="set-vlm-key" autocomplete="new-password" placeholder="留空即保留目前金鑰（本機 Ollama/vLLM 可免填）">
+                    </div>
+                    <div class="field">
+                      <label class="field-label" for="set-vlm-prompt">DOCLING_VLM_PROMPT（選填）</label>
+                      <input class="input" id="set-vlm-prompt" placeholder="留空使用預設繁體中文忠實 Markdown 轉錄指令">
+                    </div>
+                  </div>
+                </div>
+                <div class="settings-toggles">
+                  <label class="checkbox plain"><input type="checkbox" id="set-docling-ocr"><span>啟用 OCR（影像掃描／拍照／手寫 PDF）</span></label>
+                  <label class="checkbox plain"><input type="checkbox" id="set-docling-table"><span>啟用表格結構還原（Markdown 表格）</span></label>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </form>
+    </section>
+  </main>
+</div>
+
+<div class="toasts" id="toasts" aria-live="assertive"></div>
+
+<dialog class="dialog" id="confirm-dialog">
+  <form method="dialog" class="dialog-body">
+    <div class="dialog-icon"><svg class="icon icon-lg" aria-hidden="true"><use href="#i-alert"></use></svg></div>
+    <div class="dialog-content">
+      <h3 class="dialog-title" id="confirm-title">確認</h3>
+      <div class="dialog-text" id="confirm-text"></div>
+    </div>
+    <div class="dialog-actions">
+      <button class="btn btn-default" value="cancel" type="submit">取消</button>
+      <button class="btn btn-danger" value="confirm" type="submit" id="confirm-ok">確認刪除</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="dialog file-dialog" id="file-dialog" aria-labelledby="fv-title">
+  <div class="file-viewer-head">
+    <div class="file-viewer-title-wrap">
+      <svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>
+      <h3 class="file-viewer-title" id="fv-title">原檔預覽</h3>
+      <span class="badge page-badge" id="fv-page" hidden></span>
+    </div>
+    <div class="file-viewer-actions">
+      <a class="btn btn-default btn-sm" id="fv-open-tab" target="_blank" rel="noopener noreferrer">
+        <svg class="icon" aria-hidden="true"><use href="#i-external"></use></svg><span>新分頁開啟</span>
+      </a>
+      <a class="btn btn-default btn-sm" id="fv-download">
+        <svg class="icon" aria-hidden="true"><use href="#i-download"></use></svg><span>下載原檔</span>
+      </a>
+      <button class="btn btn-ghost btn-sm btn-icon" type="button" id="fv-close" aria-label="關閉預覽">
+        <svg class="icon" aria-hidden="true"><use href="#i-x"></use></svg>
+      </button>
+    </div>
+  </div>
+  <div class="file-viewer-body" id="fv-body"></div>
+</dialog>
+
+<script src="/ui/app.js" defer></script>
+</body>
+</html>

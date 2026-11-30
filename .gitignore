@@ -1,0 +1,7 @@
+/target
+.env
+.audit/
+todo.md
+qdrant_data/
+*.log
+__pycache__/
