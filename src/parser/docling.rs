@@ -38,6 +38,8 @@ pub struct DoclingServeParser {
     do_table_structure: bool,
     table_mode: DoclingTableMode,
     images_scale: Option<f32>,
+    hybrid_min_conf: Option<f32>,
+    page_batch_size: usize,
     vlm_api: Option<DoclingVlmApiConfig>,
     timeout_secs: u64,
     max_chunk_chars: usize,
@@ -86,6 +88,8 @@ impl DoclingServeParser {
             do_table_structure: config.do_table_structure,
             table_mode: config.table_mode,
             images_scale: config.images_scale,
+            hybrid_min_conf: config.hybrid_min_conf,
+            page_batch_size: config.page_batch_size,
             vlm_api: config.vlm_api.clone(),
             timeout_secs: config.timeout.as_secs(),
             max_chunk_chars: config.max_chunk_chars,
@@ -150,7 +154,13 @@ impl DoclingServeParser {
         })
     }
 
-    fn form(&self, filename: &str, bytes: &[u8], force_ocr: bool) -> Result<Form, AppError> {
+    fn form(
+        &self,
+        filename: &str,
+        bytes: &[u8],
+        force_ocr: bool,
+        page_range: Option<(u32, u32)>,
+    ) -> Result<Form, AppError> {
         let file = Part::bytes(bytes.to_vec())
             .file_name(filename.to_owned())
             .mime_str(mime_for(filename))
@@ -161,6 +171,11 @@ impl DoclingServeParser {
             .text("image_export_mode", "placeholder");
         if let Some(scale) = self.images_scale {
             form = form.text("images_scale", scale.to_string());
+        }
+        if let Some((start, end)) = page_range {
+            form = form
+                .text("page_range", start.to_string())
+                .text("page_range", end.to_string());
         }
 
         if self.do_ocr && self.ocr_engine.is_vlm_pipeline() {
@@ -193,11 +208,14 @@ impl DoclingServeParser {
         for lang in &self.ocr_lang {
             form = form.text("ocr_lang", lang.clone());
         }
+        if self.do_ocr
+            && self.ocr_engine == DoclingOcrEngine::Hybrid
+            && let Some(min_conf) = self.hybrid_min_conf
+        {
+            form = form.text("hybrid_min_conf", min_conf.to_string());
+        }
         if self.do_ocr && self.ocr_engine.uses_vlm_api() {
-            let custom = self
-                .vlm_api
-                .as_ref()
-                .is_some_and(|vlm| vlm.custom_provider);
+            let custom = self.vlm_api.as_ref().is_some_and(|vlm| vlm.custom_provider);
             form = form
                 .text("vlm_pipeline_model_api", self.vlm_api_json()?)
                 .text("vlm_custom_provider", if custom { "true" } else { "false" });
@@ -226,6 +244,7 @@ impl DocumentParser for DoclingServeParser {
 
     async fn parse(&self, filename: &str, bytes: &[u8]) -> Result<Vec<RawParsedChunk>, AppError> {
         let mut force_ocr = false;
+        let mut page_count: Option<usize> = None;
         let is_pdf = filename
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"));
@@ -240,21 +259,55 @@ impl DocumentParser for DoclingServeParser {
             {
                 match classification {
                     PdfClassification::PureDigital(chunks) => return Ok(chunks),
-                    PdfClassification::ImageOnlyScanned => force_ocr = true,
-                    PdfClassification::MixedOrUnparsed => {}
+                    PdfClassification::ImageOnlyScanned { page_count: pages } => {
+                        force_ocr = true;
+                        page_count = Some(pages);
+                    }
+                    PdfClassification::MixedOrUnparsed { page_count: pages } => {
+                        page_count = pages;
+                    }
                 }
             }
         }
+        let batch_size = self.page_batch_size;
+        if is_pdf
+            && batch_size > 0
+            && let Some(total_pages) = page_count
+            && total_pages > batch_size
+        {
+            let mut builder = SectionBuilder::default();
+            let mut seen_furniture = HashSet::new();
+            let mut start: usize = 1;
+            while start <= total_pages {
+                let end = (start + batch_size - 1).min(total_pages);
+                let range = (
+                    u32::try_from(start).unwrap_or(u32::MAX),
+                    u32::try_from(end).unwrap_or(u32::MAX),
+                );
+                let response: ConvertResponse = self
+                    .transport
+                    .post_multipart(&self.url, &self.headers, || {
+                        self.form(filename, bytes, force_ocr, Some(range))
+                    })
+                    .await?;
+                let document = response.into_document()?;
+                document.append_into(&mut builder, &mut seen_furniture);
+                start = end + 1;
+            }
+            return Ok(builder.finish(self.max_chunk_chars, self.chunk_overlap_chars));
+        }
+
         let response: ConvertResponse = self
             .transport
             .post_multipart(&self.url, &self.headers, || {
-                self.form(filename, bytes, force_ocr)
+                self.form(filename, bytes, force_ocr, None)
             })
             .await?;
         let document = response.into_document()?;
-        Ok(document
-            .into_sections()
-            .finish(self.max_chunk_chars, self.chunk_overlap_chars))
+        let mut builder = SectionBuilder::default();
+        let mut seen_furniture = HashSet::new();
+        document.append_into(&mut builder, &mut seen_furniture);
+        Ok(builder.finish(self.max_chunk_chars, self.chunk_overlap_chars))
     }
 }
 
@@ -442,12 +495,12 @@ struct FurnitureLine {
 
 /// `SectionBuilder` plus the page headers and footers still waiting for their page. Headers go
 /// before the page's body and footers after it, so both land in that page's chunk.
-struct Sections {
-    builder: SectionBuilder,
+struct Sections<'a> {
+    builder: &'a mut SectionBuilder,
     furniture: VecDeque<FurnitureLine>,
 }
 
-impl Sections {
+impl Sections<'_> {
     fn heading(&mut self, level: u8, text: &str) {
         self.builder.heading(level, text);
     }
@@ -468,11 +521,10 @@ impl Sections {
         self.builder.block(text, page_no, bboxes);
     }
 
-    fn finish(mut self) -> SectionBuilder {
+    fn flush_furniture(&mut self) {
         for line in std::mem::take(&mut self.furniture) {
             self.builder.block(&line.text, line.page_no, line.bboxes);
         }
-        self.builder
     }
 }
 
@@ -508,19 +560,19 @@ impl TableData {
 }
 
 impl DoclingDocument {
-    fn into_sections(self) -> SectionBuilder {
+    fn append_into(self, builder: &mut SectionBuilder, seen_furniture: &mut HashSet<String>) {
         let mut sections = Sections {
-            builder: SectionBuilder::default(),
-            furniture: self.page_furniture(),
+            builder,
+            furniture: self.page_furniture(seen_furniture),
         };
         let mut visited = HashSet::new();
         self.walk(&self.body.children, &mut visited, &mut sections);
-        sections.finish()
+        sections.flush_furniture();
     }
 
     /// Page headers and footers in page order, headers first. Lone page numbers are dropped,
     /// and text repeated on later pages (running headers) is kept only where it first appears.
-    fn page_furniture(&self) -> VecDeque<FurnitureLine> {
+    fn page_furniture(&self, seen: &mut HashSet<String>) -> VecDeque<FurnitureLine> {
         let mut lines: Vec<FurnitureLine> = self
             .texts
             .iter()
@@ -540,12 +592,11 @@ impl DoclingDocument {
             })
             .collect();
         lines.sort_by_key(|line| (line.page_no.unwrap_or(u32::MAX), line.footer));
-        let mut seen = HashSet::new();
         lines.retain(|line| seen.insert(line.text.clone()));
         lines.into()
     }
 
-    fn walk(&self, refs: &[RefItem], visited: &mut HashSet<String>, builder: &mut Sections) {
+    fn walk(&self, refs: &[RefItem], visited: &mut HashSet<String>, builder: &mut Sections<'_>) {
         for item in refs {
             if !visited.insert(item.reference.clone()) {
                 continue;
@@ -589,7 +640,7 @@ impl DoclingDocument {
         }
     }
 
-    fn visit_text(&self, item: &TextItem, builder: &mut Sections) {
+    fn visit_text(&self, item: &TextItem, builder: &mut Sections<'_>) {
         if is_page_furniture(item) {
             return; // placed by page_furniture
         }

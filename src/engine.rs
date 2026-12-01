@@ -12,11 +12,11 @@ use tokio::sync::{OwnedMutexGuard, OwnedSemaphorePermit};
 use uuid::Uuid;
 
 use crate::config::{
-    AppConfig, ComputeDevice, CustomApiRerankerConfig, DeviceProbe, DoclingOcrEngine,
-    DoclingServeConfig, DoclingTableMode, DoclingVlmApiConfig, EmbeddingConfig, LlmConfig,
-    LocalEmbeddingConfig, LocalRerankerConfig, OpenAiEmbeddingConfig, ParserConfig, RerankerConfig,
-    ResolvedDevice, SparseConfig, ensure_allowed_origin, extra_header_names,
-    parse_extra_headers_map, parse_http_url,
+    AppConfig, ComputeDevice, CustomApiRerankerConfig, DEFAULT_DOCLING_PAGE_BATCH_SIZE,
+    DeviceProbe, DoclingOcrEngine, DoclingServeConfig, DoclingTableMode, DoclingVlmApiConfig,
+    EmbeddingConfig, LlmConfig, LocalEmbeddingConfig, LocalRerankerConfig, OpenAiEmbeddingConfig,
+    ParserConfig, RerankerConfig, ResolvedDevice, SparseConfig, ensure_allowed_origin,
+    extra_header_names, parse_extra_headers_map, parse_http_url,
 };
 use crate::domain::{
     AclGroups, ChatRequest, ChatResponse, ChunkRecord, DeleteDocumentResponse,
@@ -1343,6 +1343,8 @@ fn settings_view(
             table_mode: "accurate".to_owned(),
             docling_timeout_secs: 240,
             images_scale: None,
+            hybrid_min_conf: None,
+            page_batch_size: DEFAULT_DOCLING_PAGE_BATCH_SIZE,
             vlm_api_url: None,
             vlm_api_key_set: false,
             vlm_api_model: None,
@@ -1363,6 +1365,8 @@ fn settings_view(
             table_mode: cfg.table_mode.as_str().to_owned(),
             docling_timeout_secs: cfg.timeout.as_secs(),
             images_scale: cfg.images_scale,
+            hybrid_min_conf: cfg.hybrid_min_conf,
+            page_batch_size: cfg.page_batch_size,
             vlm_api_url: cfg.vlm_api.as_ref().map(|v| v.url.as_str().to_owned()),
             vlm_api_key_set: cfg.vlm_api.as_ref().is_some_and(|v| v.api_key.is_some()),
             vlm_api_model: cfg.vlm_api.as_ref().map(|v| v.model.as_str().to_owned()),
@@ -1869,6 +1873,23 @@ fn apply_settings_update(
                     }
                     None => existing.and_then(|c| c.images_scale),
                 };
+                let hybrid_min_conf = match p_req.hybrid_min_conf {
+                    Some(Some(conf)) => {
+                        if !conf.is_finite() || !(0.0..=1.0).contains(&conf) {
+                            return Err(AppError::Config(format!(
+                                "DOCLING_HYBRID_MIN_CONF must be finite within 0.0..=1.0, got {conf}"
+                            )));
+                        }
+                        Some(conf)
+                    }
+                    Some(None) => None,
+                    None => existing.and_then(|c| c.hybrid_min_conf),
+                };
+                let page_batch_size = p_req.page_batch_size.unwrap_or_else(|| {
+                    existing
+                        .map(|c| c.page_batch_size)
+                        .unwrap_or(DEFAULT_DOCLING_PAGE_BATCH_SIZE)
+                });
                 let existing_vlm = existing.and_then(|c| c.vlm_api.as_ref());
                 let vlm_url = match p_req.vlm_api_url.as_deref().map(str::trim) {
                     Some(raw) if !raw.is_empty() => {
@@ -1950,6 +1971,8 @@ fn apply_settings_update(
                         .unwrap_or_else(|| existing.map(|c| c.do_table_structure).unwrap_or(true)),
                     table_mode,
                     images_scale,
+                    hybrid_min_conf,
+                    page_batch_size,
                     vlm_api,
                     max_chunk_chars,
                     chunk_overlap_chars,
@@ -2055,6 +2078,8 @@ fn parser_config_eq(a: &ParserConfig, b: &ParserConfig) -> bool {
                 && x.do_table_structure == y.do_table_structure
                 && x.table_mode == y.table_mode
                 && x.images_scale.map(f32::to_bits) == y.images_scale.map(f32::to_bits)
+                && x.hybrid_min_conf.map(f32::to_bits) == y.hybrid_min_conf.map(f32::to_bits)
+                && x.page_batch_size == y.page_batch_size
                 && vlm_api_eq(x.vlm_api.as_ref(), y.vlm_api.as_ref())
                 && x.max_chunk_chars == y.max_chunk_chars
                 && x.chunk_overlap_chars == y.chunk_overlap_chars

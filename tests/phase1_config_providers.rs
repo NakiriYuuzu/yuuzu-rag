@@ -1223,3 +1223,114 @@ async fn reranker_http_500_is_not_retried_but_opens_the_circuit() {
     );
     assert_eq!(server.count(), 2);
 }
+
+#[tokio::test]
+async fn custom_provider_allows_any_model_optional_key_and_sends_extra_headers() {
+    let server = MockServer::start(|_, req| {
+        if req.path.ends_with("/chat/completions") {
+            (
+                200,
+                json!({ "choices": [{ "message": { "content": "ok-custom-llm" } }] }),
+            )
+        } else if req.path.ends_with("/embeddings") {
+            (
+                200,
+                json!({ "data": [{ "index": 0, "embedding": [0.25, 0.5, 0.75, 1.0] }] }),
+            )
+        } else {
+            (
+                200,
+                json!({ "results": [{ "index": 0, "relevance_score": 0.91 }] }),
+            )
+        }
+    })
+    .await;
+
+    let mut vars = env(&[
+        ("LLM_PROVIDER", "custom_provider"),
+        ("LLM_BASE_URL", &format!("{}/v1", server.base)),
+        ("LLM_MODEL", "Qwen/Qwen2.5-72B-Instruct"),
+        ("LLM_EXTRA_HEADERS", r#"{"X-Llm-Tenant":"alpha"}"#),
+        ("EMBEDDING_PROVIDER", "custom_provider"),
+        ("EMBEDDING_BASE_URL", &format!("{}/v1", server.base)),
+        ("EMBEDDING_MODEL", "BAAI/bge-m3"),
+        ("EMBEDDING_EXTRA_HEADERS", r#"{"X-Emb-Key":"secret-emb"}"#),
+        ("RERANKER_PROVIDER", "custom_provider"),
+        ("RERANKER_BASE_URL", &format!("{}/v1", server.base)),
+        ("RERANKER_MODEL", "BAAI/bge-reranker-v2-m3"),
+        ("RERANKER_EXTRA_HEADERS", r#"{"X-Rr-Key":"secret-rr"}"#),
+        ("PARSER_PROVIDER", "docling_serve"),
+        ("DOCLING_SERVE_URL", "http://127.0.0.1:5001"),
+        ("DOCLING_OCR_ENGINE", "vlm_api"),
+        ("DOCLING_VLM_API_URL", "http://127.0.0.1:11434/v1"),
+        ("DOCLING_VLM_API_MODEL", "qwen2.5-vl-72b"),
+        ("DOCLING_VLM_CUSTOM_PROVIDER", "true"),
+        ("DOCLING_VLM_EXTRA_HEADERS", r#"{"X-Vlm-Key":"secret-vlm"}"#),
+    ]);
+    vars.remove("LLM_API_KEY");
+    vars.remove("EMBEDDING_API_KEY");
+    vars.remove("RERANKER_API_KEY");
+
+    let config = AppConfig::from_map(&vars).expect("custom_provider accepts any model without key");
+    assert_eq!(config.llm.kind(), "custom_provider");
+    assert_eq!(config.embedding.kind(), "custom_provider");
+    assert_eq!(config.reranker.kind(), "custom_provider");
+
+    // Debug output must redact header values while keeping header names
+    let rendered = format!("{config:?}");
+    for secret in ["secret-emb", "secret-rr", "secret-vlm"] {
+        assert!(
+            !rendered.contains(secret),
+            "secret leaked in Debug: {secret}"
+        );
+    }
+    for name in ["x-llm-tenant", "x-emb-key", "x-rr-key", "x-vlm-key"] {
+        assert!(
+            rendered.contains(name),
+            "header name missing in Debug: {name}"
+        );
+    }
+
+    let llm = ProviderFactory::llm(&config).unwrap();
+    let emb = ProviderFactory::embedder(&config, ResolvedDevice::Cpu).unwrap();
+    let rr = ProviderFactory::reranker(&config, ResolvedDevice::Cpu).unwrap();
+    assert_eq!(llm.kind(), "custom_provider");
+    assert_eq!(emb.kind(), "custom_provider");
+    assert_eq!(rr.kind(), "custom_provider");
+
+    let reply = llm
+        .complete(&[ChatMessage {
+            role: ChatRole::User,
+            content: "hi".to_owned(),
+        }])
+        .await
+        .unwrap();
+    assert_eq!(reply, "ok-custom-llm");
+    let vecs = emb.embed_documents(&texts(1)).await.unwrap();
+    assert_eq!(vecs, vec![vec![0.25, 0.5, 0.75, 1.0]]);
+    let hits = rr.rerank("q", &CANDIDATES[..1], 1).await.unwrap();
+    assert_eq!(hits.len(), 1);
+
+    let reqs = server.requests();
+    assert_eq!(reqs.len(), 3);
+    assert_eq!(
+        reqs[0].headers.get("x-llm-tenant").map(String::as_str),
+        Some("alpha")
+    );
+    assert!(!reqs[0].headers.contains_key("authorization"));
+    assert_eq!(
+        reqs[1].headers.get("x-emb-key").map(String::as_str),
+        Some("secret-emb")
+    );
+    assert!(!reqs[1].headers.contains_key("authorization"));
+    assert_eq!(
+        reqs[2].headers.get("x-rr-key").map(String::as_str),
+        Some("secret-rr")
+    );
+    assert!(!reqs[2].headers.contains_key("authorization"));
+
+    // Invalid extra headers JSON is rejected at config boundary
+    let bad_headers = env(&[("EMBEDDING_EXTRA_HEADERS", r#"{"X-Bad":123}"#)]);
+    let msg = config_error(&bad_headers);
+    assert!(msg.contains("EMBEDDING_EXTRA_HEADERS"), "{msg}");
+}

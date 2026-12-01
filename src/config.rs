@@ -391,6 +391,8 @@ impl fmt::Debug for DoclingVlmApiConfig {
     }
 }
 
+pub const DEFAULT_DOCLING_PAGE_BATCH_SIZE: usize = 12;
+
 #[derive(Debug, Clone)]
 pub struct DoclingServeConfig {
     pub base_url: Url,
@@ -403,6 +405,8 @@ pub struct DoclingServeConfig {
     pub do_table_structure: bool,
     pub table_mode: DoclingTableMode,
     pub images_scale: Option<f32>,
+    pub hybrid_min_conf: Option<f32>,
+    pub page_batch_size: usize,
     pub vlm_api: Option<DoclingVlmApiConfig>,
     pub max_chunk_chars: usize,
     pub chunk_overlap_chars: usize,
@@ -866,6 +870,17 @@ fn parse_parser(env: &Vars<'_>) -> Result<ParserConfig, AppError> {
                     "DOCLING_IMAGES_SCALE must be finite within (0.0, 4.0], got {scale}"
                 )));
             }
+            let hybrid_min_conf: Option<f32> = env.parse("DOCLING_HYBRID_MIN_CONF")?;
+            if let Some(conf) = hybrid_min_conf
+                && (!conf.is_finite() || !(0.0..=1.0).contains(&conf))
+            {
+                return Err(AppError::Config(format!(
+                    "DOCLING_HYBRID_MIN_CONF must be finite within 0.0..=1.0, got {conf}"
+                )));
+            }
+            let page_batch_size: usize = env
+                .parse("DOCLING_PAGE_BATCH_SIZE")?
+                .unwrap_or(DEFAULT_DOCLING_PAGE_BATCH_SIZE);
             let vlm_api = parse_docling_vlm_api(env, ocr_engine, do_ocr)?;
             Ok(ParserConfig::DoclingServe(Box::new(DoclingServeConfig {
                 base_url: env.url("DOCLING_SERVE_URL")?,
@@ -888,6 +903,8 @@ fn parse_parser(env: &Vars<'_>) -> Result<ParserConfig, AppError> {
                 do_table_structure: env.flag("DOCLING_DO_TABLE_STRUCTURE", true)?,
                 table_mode: env.parse_or("DOCLING_TABLE_MODE", DoclingTableMode::Accurate)?,
                 images_scale,
+                hybrid_min_conf,
+                page_batch_size,
                 vlm_api,
                 max_chunk_chars: chunking.max_chunk_chars,
                 chunk_overlap_chars: chunking.chunk_overlap_chars,

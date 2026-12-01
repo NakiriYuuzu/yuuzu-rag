@@ -512,8 +512,8 @@ fn pdf_error(error: pdf_oxide::Error) -> AppError {
 
 pub(crate) enum PdfClassification {
     PureDigital(Vec<RawParsedChunk>),
-    ImageOnlyScanned,
-    MixedOrUnparsed,
+    ImageOnlyScanned { page_count: usize },
+    MixedOrUnparsed { page_count: Option<usize> },
 }
 
 /// Classifies a PDF in pure Rust before deciding whether `docling_serve` OCR is
@@ -526,29 +526,30 @@ pub(crate) fn classify_pdf_for_docling(
     chunk_overlap_chars: usize,
 ) -> PdfClassification {
     let Ok(document) = PdfDocument::from_bytes(bytes) else {
-        return PdfClassification::MixedOrUnparsed;
+        return PdfClassification::MixedOrUnparsed { page_count: None };
     };
     let Ok(page_count) = document.page_count() else {
-        return PdfClassification::MixedOrUnparsed;
+        return PdfClassification::MixedOrUnparsed { page_count: None };
     };
     if page_count == 0 {
-        return PdfClassification::MixedOrUnparsed;
+        return PdfClassification::MixedOrUnparsed { page_count: None };
     }
+    let known = Some(page_count);
     let mut page_spans = Vec::with_capacity(page_count);
     let mut any_image = false;
     let mut any_text = false;
     for index in 0..page_count {
         let Ok(page_no) = u32::try_from(index + 1) else {
-            return PdfClassification::MixedOrUnparsed;
+            return PdfClassification::MixedOrUnparsed { page_count: known };
         };
         let Ok(images) = document.extract_images(index) else {
-            return PdfClassification::MixedOrUnparsed;
+            return PdfClassification::MixedOrUnparsed { page_count: known };
         };
         if !images.is_empty() {
             any_image = true;
         }
         let Ok(spans) = document.extract_spans(index) else {
-            return PdfClassification::MixedOrUnparsed;
+            return PdfClassification::MixedOrUnparsed { page_count: known };
         };
         let has_page_text = spans
             .iter()
@@ -557,7 +558,7 @@ pub(crate) fn classify_pdf_for_docling(
             any_text = true;
             if any_image {
                 // Early exit: mixed PDF (has both text and images) goes straight to docling_serve.
-                return PdfClassification::MixedOrUnparsed;
+                return PdfClassification::MixedOrUnparsed { page_count: known };
             }
         }
         if !any_image {
@@ -565,20 +566,20 @@ pub(crate) fn classify_pdf_for_docling(
         }
     }
     if !any_text {
-        return PdfClassification::ImageOnlyScanned;
+        return PdfClassification::ImageOnlyScanned { page_count };
     }
     if any_image {
-        return PdfClassification::MixedOrUnparsed;
+        return PdfClassification::MixedOrUnparsed { page_count: known };
     }
     let mut pages = Vec::with_capacity(page_spans.len());
     for (index, page_no, spans) in page_spans {
         let Ok(tables) = document.extract_tables(index) else {
-            return PdfClassification::MixedOrUnparsed;
+            return PdfClassification::MixedOrUnparsed { page_count: known };
         };
         pages.push((page_no, page_blocks(spans, tables)));
     }
     if pages.iter().all(|(_, blocks)| blocks.is_empty()) {
-        return PdfClassification::MixedOrUnparsed;
+        return PdfClassification::MixedOrUnparsed { page_count: known };
     }
     let builder = build_pdf_sections(pages);
     PdfClassification::PureDigital(builder.finish(max_chunk_chars, chunk_overlap_chars))

@@ -1019,6 +1019,8 @@ async fn prop_bug9_docling_always_sends_matching_ocr_engine_and_preset() {
                 do_table_structure: true,
                 table_mode: mode,
                 images_scale: None,
+                hybrid_min_conf: None,
+                page_batch_size: 12,
                 vlm_api: None,
                 max_chunk_chars: 1200,
                 chunk_overlap_chars: 150,

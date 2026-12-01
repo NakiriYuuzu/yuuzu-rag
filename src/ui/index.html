@@ -368,9 +368,18 @@
               <span class="badge" id="set-llm-key-badge">API Key</span>
             </div>
             <div class="card-body settings-fields">
-              <div class="field">
-                <label class="field-label" for="set-llm-preset">快速套用合規模型</label>
-                <select class="input select" id="set-llm-preset"><option value="">— 選擇預設模型 —</option></select>
+              <div class="field-pair">
+                <div class="field">
+                  <label class="field-label" for="set-llm-provider">LLM_PROVIDER</label>
+                  <select class="input select mono" id="set-llm-provider">
+                    <option value="openai_compatible">openai_compatible (標準合規)</option>
+                    <option value="custom_provider">custom_provider (自訂端點·任意模型)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label class="field-label" for="set-llm-preset">快速套用合規模型</label>
+                  <select class="input select" id="set-llm-preset"><option value="">— 選擇預設模型 —</option></select>
+                </div>
               </div>
               <div class="field">
                 <label class="field-label" for="set-llm-model">LLM_MODEL <span class="req">*</span></label>
@@ -382,7 +391,11 @@
               </div>
               <div class="field">
                 <label class="field-label" for="set-llm-key">LLM_API_KEY</label>
-                <input class="input mono" type="password" id="set-llm-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+                <input class="input mono" type="password" id="set-llm-key" autocomplete="new-password" placeholder="留空即保留目前金鑰（custom_provider 可免填）">
+              </div>
+              <div class="field">
+                <label class="field-label" for="set-llm-headers">LLM_EXTRA_HEADERS <span class="hint" id="set-llm-headers-meta"></span></label>
+                <textarea class="input mono settings-headers" id="set-llm-headers" rows="2" spellcheck="false" placeholder='留空保留現有標頭；輸入 JSON 覆寫，例 {"X-Title":"yuuzu-rag"}；輸入 {} 清除'></textarea>
               </div>
               <div class="field-pair">
                 <div class="field">
@@ -410,6 +423,7 @@
                   <select class="input select mono" id="set-emb-provider">
                     <option value="local">local (本機 ONNX)</option>
                     <option value="openai_compatible">openai_compatible (API)</option>
+                    <option value="custom_provider">custom_provider (自訂端點·任意模型)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -437,7 +451,11 @@
               </div>
               <div class="field" id="set-emb-key-wrap">
                 <label class="field-label" for="set-emb-key">EMBEDDING_API_KEY</label>
-                <input class="input mono" type="password" id="set-emb-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+                <input class="input mono" type="password" id="set-emb-key" autocomplete="new-password" placeholder="留空即保留目前金鑰（custom_provider 可免填）">
+              </div>
+              <div class="field" id="set-emb-headers-wrap">
+                <label class="field-label" for="set-emb-headers">EMBEDDING_EXTRA_HEADERS <span class="hint" id="set-emb-headers-meta"></span></label>
+                <textarea class="input mono settings-headers" id="set-emb-headers" rows="2" spellcheck="false" placeholder='留空保留現有標頭；輸入 JSON 覆寫；輸入 {} 清除'></textarea>
               </div>
               <div class="field" id="set-emb-cache-wrap">
                 <label class="field-label" for="set-emb-cache">EMBEDDING_CACHE_DIR</label>
@@ -462,6 +480,7 @@
                   <select class="input select mono" id="set-rr-provider">
                     <option value="local">local (本機 ONNX)</option>
                     <option value="custom_api">custom_api (API)</option>
+                    <option value="custom_provider">custom_provider (自訂端點·任意模型)</option>
                     <option value="none">none (停用重排)</option>
                   </select>
                 </div>
@@ -484,7 +503,11 @@
               </div>
               <div class="field" id="set-rr-key-wrap">
                 <label class="field-label" for="set-rr-key">RERANKER_API_KEY</label>
-                <input class="input mono" type="password" id="set-rr-key" autocomplete="new-password" placeholder="留空即保留目前金鑰">
+                <input class="input mono" type="password" id="set-rr-key" autocomplete="new-password" placeholder="留空即保留目前金鑰（選填）">
+              </div>
+              <div class="field" id="set-rr-headers-wrap">
+                <label class="field-label" for="set-rr-headers">RERANKER_EXTRA_HEADERS <span class="hint" id="set-rr-headers-meta"></span></label>
+                <textarea class="input mono settings-headers" id="set-rr-headers" rows="2" spellcheck="false" placeholder='留空保留現有標頭；輸入 JSON 覆寫；輸入 {} 清除'></textarea>
               </div>
               <div class="field" id="set-rr-cache-wrap">
                 <label class="field-label" for="set-rr-cache">RERANKER_CACHE_DIR</label>
@@ -497,7 +520,7 @@
           <div class="card settings-wide">
             <div class="card-head">
               <span class="card-title"><svg class="icon" aria-hidden="true"><use href="#i-file"></use></svg>文件解析、OCR 與稀疏向量</span>
-              <span class="card-meta">合規限制：禁止 RapidOCR 與中國系模型</span>
+              <span class="card-meta">預設禁用 RapidOCR 與中系模型；custom_provider 可指定自訂遠端模型</span>
             </div>
             <div class="card-body settings-fields">
               <div class="settings-row-4">
@@ -570,9 +593,15 @@
                     <input class="input mono" type="number" id="set-docling-timeout" min="10" max="1200" step="10">
                   </div>
                 </div>
-                <div class="field">
-                  <label class="field-label" for="set-docling-key">DOCLING_SERVE_API_KEY</label>
-                  <input class="input mono" type="password" id="set-docling-key" autocomplete="new-password" placeholder="選填，留空保留原值">
+                <div class="settings-row-2">
+                  <div class="field">
+                    <label class="field-label" for="set-docling-key">DOCLING_SERVE_API_KEY</label>
+                    <input class="input mono" type="password" id="set-docling-key" autocomplete="new-password" placeholder="選填，留空保留原值">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="set-docling-batch">DOCLING_PAGE_BATCH_SIZE <span class="hint">每批頁數（0=不分批，預設 12）</span></label>
+                    <input class="input mono" type="number" id="set-docling-batch" min="0" max="500" step="1" placeholder="12">
+                  </div>
                 </div>
                 <div class="settings-vlm" id="set-vlm-panel" hidden>
                   <div class="settings-vlm-head">Vision LLM OCR API 設定（vlm_api 送出每一頁；hybrid 只送本機判定辨識不佳的頁面）</div>
@@ -600,6 +629,17 @@
                       <input class="input" id="set-vlm-prompt" placeholder="留空使用預設繁體中文忠實 Markdown 轉錄指令">
                     </div>
                   </div>
+                  <div class="field" id="set-vlm-hybrid-conf-wrap" hidden>
+                    <label class="field-label" for="set-vlm-hybrid-conf">DOCLING_HYBRID_MIN_CONF <span class="hint">0.00–1.00；留空沿用預設（GPU 0.98 / CPU 0.92）</span></label>
+                    <input class="input mono" type="number" id="set-vlm-hybrid-conf" min="0" max="1" step="0.01" placeholder="留空使用預設門檻">
+                  </div>
+                  <div class="field">
+                    <label class="field-label" for="set-vlm-headers">DOCLING_VLM_EXTRA_HEADERS <span class="hint" id="set-vlm-headers-meta"></span></label>
+                    <textarea class="input mono settings-headers" id="set-vlm-headers" rows="2" spellcheck="false" placeholder='留空保留現有標頭；輸入 JSON 覆寫；輸入 {} 清除'></textarea>
+                  </div>
+                  <label class="checkbox plain">
+                    <input type="checkbox" id="set-vlm-custom"><span>自訂端點模式（<code>DOCLING_VLM_CUSTOM_PROVIDER</code>，允許任意模型名稱）</span>
+                  </label>
                 </div>
                 <div class="settings-toggles">
                   <label class="checkbox plain"><input type="checkbox" id="set-docling-ocr"><span>啟用 OCR（影像掃描／拍照／手寫 PDF）</span></label>

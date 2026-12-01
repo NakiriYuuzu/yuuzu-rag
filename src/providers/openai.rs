@@ -7,9 +7,7 @@ use crate::config::{OpenAiEmbeddingConfig, OpenAiLlmConfig, ResilienceConfig};
 use crate::error::AppError;
 use crate::resilience::BreakerState;
 
-use super::{
-    ChatLlm, ChatMessage, DenseEmbedder, HttpTransport, endpoint, merge_provider_headers,
-};
+use super::{ChatLlm, ChatMessage, DenseEmbedder, HttpTransport, endpoint, merge_provider_headers};
 
 const LLM_PROVIDER: &str = "llm";
 const EMBEDDING_PROVIDER: &str = "embedding";

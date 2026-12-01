@@ -19,11 +19,11 @@ This workspace was verified before a Git repository was initialized, so stalenes
 | Rust file | Functions / areas modeled | Model / proof | Sync SHA-256 (16 hex) |
 | --- | --- | --- | --- |
 | `src/resilience.rs` | `CircuitBreaker::{call, acquire, record_success, record_failure, release_half_open_probe}`, `ProbeGuard`, `RetryPolicy::backoff`, `RateLimiter::try_acquire`, `QueryEmbedCache::{get, insert}` | `specs/CircuitBreaker.tla`, `scripts/prove_invariants.py` | `c6cc1989fcbe1ee3` |
-| `src/engine.rs` | `KeyedLocks` (`doc_locks` -> `filename_locks`), `ingest_document_with_permit`, `patch_chunk`, `lock_and_reload_chunk`, `delete_document`, `retrieve`, `chat` | `specs/DocumentLifecycle.tla`, `scripts/prove_invariants.py` | `c173918137501174` |
+| `src/engine.rs` | `KeyedLocks` (`doc_locks` -> `filename_locks`), `ingest_document_with_permit`, `patch_chunk`, `lock_and_reload_chunk`, `delete_document`, `retrieve`, `chat` | `specs/DocumentLifecycle.tla`, `scripts/prove_invariants.py` | `6dd82625739b8d58` |
 | `src/store.rs` | `access_filter`, `upsert_chunks`, `document_exists`, `set_document_enabled`, `delete_stale_filename_chunks`, `list_document_filenames`, `delete_document` | `specs/DocumentLifecycle.tla`, `scripts/prove_invariants.py` | `c6f78b2bb9e60553` |
-| `src/domain.rs` | `KbScope`, `RetrievalFilterSpec::{new, is_empty_access}` | `scripts/prove_invariants.py` | `919d623a388017ec` |
+| `src/domain.rs` | `KbScope`, `RetrievalFilterSpec::{new, is_empty_access}` | `scripts/prove_invariants.py` | `31f852774ae68995` |
 | `src/filters.rs` | `filter_by_threshold` (IEEE-754 `f32` NaN rejection) | `scripts/prove_invariants.py` | `0605cb482fd23ad8` |
-| `src/config.rs` | `DeviceProbe`, `resolve_device` | `scripts/prove_invariants.py` | `1daa1259f30210bb` |
+| `src/config.rs` | `DeviceProbe`, `resolve_device` | `scripts/prove_invariants.py` | `2dd4fad6efe26ea0` |
 | `src/parser/mod.rs` | `doc_id_for` (length-prefixed `DocIdMode::Replace` / `Versioned`) | `scripts/prove_invariants.py` | `b545ebf2f3f4163b` |
 
 ## When to Run

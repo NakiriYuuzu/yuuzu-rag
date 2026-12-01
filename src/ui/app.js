@@ -1710,23 +1710,82 @@
       ...filtered.map((it) => el('option', { value: it.id, text: it.label })));
   }
 
+  function renderHeaderNamesHint(target, names) {
+    if (Array.isArray(names) && names.length) {
+      target.textContent = '目前：' + names.join(', ');
+    } else {
+      target.textContent = '目前未設定';
+    }
+  }
+
+  function parseExtraHeadersInput(selector, label) {
+    const raw = $(selector).value.trim();
+    if (!raw) return undefined;
+    let parsed;
+    try {
+      parsed = JSON.parse(raw);
+    } catch (error) {
+      throw new Error(label + ' 不是有效的 JSON：' + error.message);
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error(label + ' 必須是 JSON 物件（例如 {"X-Title":"yuuzu-rag"} 或 {}）');
+    }
+    const headers = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (!key.trim()) throw new Error(label + ' 包含空白標頭名稱');
+      if (typeof value !== 'string') throw new Error(label + ' 標頭 "' + key + '" 的值必須是字串');
+      headers[key] = value;
+    }
+    return headers;
+  }
+
   function syncSettingsVisibility() {
+    const llmProv = $('#set-llm-provider').value;
+    if (currentSettings) {
+      const llmKeySet = !!currentSettings.llm.api_key_set;
+      $('#set-llm-key-badge').textContent = llmKeySet
+        ? 'API Key 已設定'
+        : (llmProv === 'custom_provider' ? 'custom · 選填 Key' : '未設定 Key');
+      $('#set-llm-key-badge').className = 'badge ' + (llmKeySet
+        ? 'badge-ok'
+        : (llmProv === 'custom_provider' ? 'badge-outline' : 'badge-warn'));
+    }
+
     const embProv = $('#set-emb-provider').value;
-    const isEmbApi = embProv === 'openai_compatible';
+    const isEmbApi = embProv === 'openai_compatible' || embProv === 'custom_provider';
     $('#set-emb-url-wrap').hidden = !isEmbApi;
     $('#set-emb-key-wrap').hidden = !isEmbApi;
+    $('#set-emb-headers-wrap').hidden = !isEmbApi;
     $('#set-emb-senddim-wrap').hidden = !isEmbApi;
     $('#set-emb-cache-wrap').hidden = isEmbApi;
-    if (currentSettings) fillPresetSelect($('#set-emb-preset'), currentSettings.presets.embedding_models, embProv);
+    if (currentSettings) {
+      const embPresetFilter = embProv === 'custom_provider' ? 'openai_compatible' : embProv;
+      fillPresetSelect($('#set-emb-preset'), currentSettings.presets.embedding_models, embPresetFilter);
+      if (embProv === 'local') {
+        $('#set-emb-key-badge').textContent = 'local · dim ' + currentSettings.embedding.dim;
+        $('#set-emb-key-badge').className = 'badge';
+      } else if (currentSettings.embedding.api_key_set) {
+        $('#set-emb-key-badge').textContent = 'API Key 已設定';
+        $('#set-emb-key-badge').className = 'badge badge-ok';
+      } else {
+        $('#set-emb-key-badge').textContent = embProv === 'custom_provider' ? 'custom · 選填 Key' : '未設定 Key';
+        $('#set-emb-key-badge').className = 'badge ' + (embProv === 'custom_provider' ? 'badge-outline' : 'badge-warn');
+      }
+    }
 
     const rrProv = $('#set-rr-provider').value;
     const isRrNone = rrProv === 'none';
-    const isRrApi = rrProv === 'custom_api';
+    const isRrApi = rrProv === 'custom_api' || rrProv === 'custom_provider';
     $('#set-rr-model-wrap').hidden = isRrNone;
     $('#set-rr-url-wrap').hidden = !isRrApi;
     $('#set-rr-key-wrap').hidden = !isRrApi;
+    $('#set-rr-headers-wrap').hidden = !isRrApi;
     $('#set-rr-cache-wrap').hidden = rrProv !== 'local';
-    if (currentSettings) fillPresetSelect($('#set-rr-preset'), currentSettings.presets.reranker_models, isRrNone ? '__none__' : rrProv);
+    if (currentSettings) {
+      const rrPresetFilter = isRrNone ? '__none__' : (rrProv === 'custom_provider' ? 'custom_api' : rrProv);
+      fillPresetSelect($('#set-rr-preset'), currentSettings.presets.reranker_models, rrPresetFilter);
+      $('#set-rr-key-badge').textContent = rrProv;
+    }
 
     const parserProv = $('#set-parser-provider').value;
     $('#set-docling-panel').hidden = parserProv !== 'docling_serve';
@@ -1736,6 +1795,7 @@
     const needsLang = ['tesseract', 'tesseract_best', 'tesserocr', 'easyocr', 'ocrmac'].includes(ocrEngine);
     const usesTableMode = ['tesseract', 'tesseract_best', 'tesserocr', 'easyocr', 'ocrmac'].includes(ocrEngine);
     $('#set-vlm-panel').hidden = !isVlmApi;
+    $('#set-vlm-hybrid-conf-wrap').hidden = ocrEngine !== 'hybrid';
     $('#set-docling-lang-wrap').hidden = !needsLang;
     $('#set-docling-tmode-wrap').hidden = !usesTableMode;
   }
@@ -1762,25 +1822,25 @@
       el('span', { class: 'badge badge-primary', text: '原檔儲存: ' + data.document_store_mode }));
 
     // LLM
+    $('#set-llm-provider').value = data.llm.provider || 'openai_compatible';
     fillPresetSelect($('#set-llm-preset'), data.presets.llm_models, null);
-    $('#set-llm-key-badge').textContent = data.llm.api_key_set ? 'API Key 已設定' : '未設定 Key';
-    $('#set-llm-key-badge').className = 'badge ' + (data.llm.api_key_set ? 'badge-ok' : 'badge-warn');
     $('#set-llm-model').value = data.llm.model;
     $('#set-llm-url').value = data.llm.base_url;
     $('#set-llm-key').value = '';
+    $('#set-llm-headers').value = '';
+    renderHeaderNamesHint($('#set-llm-headers-meta'), data.llm.extra_header_names);
     $('#set-llm-temp').value = String(data.llm.temperature);
     $('#set-llm-timeout').value = String(data.llm.timeout_secs);
 
     // Embedding
     $('#set-emb-provider').value = data.embedding.provider;
-    $('#set-emb-key-badge').textContent = data.embedding.provider === 'local'
-      ? 'local · dim ' + data.embedding.dim
-      : (data.embedding.api_key_set ? 'API Key 已設定' : '未設定 Key');
     $('#set-emb-model').value = data.embedding.model;
     $('#set-emb-dim').value = String(data.embedding.dim);
     $('#set-emb-batch').value = String(data.embedding.batch_size);
     $('#set-emb-url').value = data.embedding.base_url || '';
     $('#set-emb-key').value = '';
+    $('#set-emb-headers').value = '';
+    renderHeaderNamesHint($('#set-emb-headers-meta'), data.embedding.extra_header_names);
     $('#set-emb-cache').value = data.embedding.cache_dir || '';
     $('#set-emb-senddim').checked = !!data.embedding.send_dimensions;
 
@@ -1791,6 +1851,8 @@
     $('#set-rr-threshold').value = String(data.reranker.score_threshold);
     $('#set-rr-url').value = data.reranker.base_url || '';
     $('#set-rr-key').value = '';
+    $('#set-rr-headers').value = '';
+    renderHeaderNamesHint($('#set-rr-headers-meta'), data.reranker.extra_header_names);
     $('#set-rr-cache').value = data.reranker.cache_dir || '';
 
     // Parser & Sparse
@@ -1803,6 +1865,7 @@
     $('#set-docling-lang').value = (data.parser.ocr_lang || []).join(',');
     $('#set-docling-tmode').value = data.parser.table_mode || 'accurate';
     $('#set-docling-scale').value = data.parser.images_scale != null ? String(data.parser.images_scale) : '';
+    $('#set-docling-batch').value = String(data.parser.page_batch_size != null ? data.parser.page_batch_size : 12);
     $('#set-docling-timeout').value = String(data.parser.docling_timeout_secs || 240);
     $('#set-docling-key').value = '';
     $('#set-docling-ocr').checked = !!data.parser.do_ocr;
@@ -1814,6 +1877,10 @@
     $('#set-vlm-key-badge').textContent = data.parser.vlm_api_key_set ? 'API Key 已設定' : '選填';
     $('#set-vlm-key-badge').className = 'badge ' + (data.parser.vlm_api_key_set ? 'badge-ok' : 'badge-outline');
     $('#set-vlm-prompt').value = data.parser.vlm_prompt || '';
+    $('#set-vlm-hybrid-conf').value = data.parser.hybrid_min_conf != null ? String(data.parser.hybrid_min_conf) : '';
+    $('#set-vlm-custom').checked = !!data.parser.vlm_custom_provider;
+    $('#set-vlm-headers').value = '';
+    renderHeaderNamesHint($('#set-vlm-headers-meta'), data.parser.vlm_extra_header_names);
 
     syncSettingsVisibility();
 
@@ -1837,6 +1904,7 @@
   }
 
   async function saveSettings() {
+    const llmProvider = $('#set-llm-provider').value;
     const embProvider = $('#set-emb-provider').value;
     const rrProvider = $('#set-rr-provider').value;
     const parserProvider = $('#set-parser-provider').value;
@@ -1847,6 +1915,7 @@
       qdrant_collection: $('#set-qdrant-col').value.trim(),
       query_embed_cache_capacity: Number($('#set-cache-cap').value),
       llm: {
+        provider: llmProvider,
         base_url: $('#set-llm-url').value.trim(),
         model: $('#set-llm-model').value.trim(),
         temperature: Number($('#set-llm-temp').value),
@@ -1869,49 +1938,71 @@
         chunk_overlap_chars: Number($('#set-overlap-chars').value),
       },
     };
-    const llmKey = $('#set-llm-key').value.trim();
-    if (llmKey) payload.llm.api_key = llmKey;
 
-    if (embProvider === 'openai_compatible') {
-      payload.embedding.base_url = $('#set-emb-url').value.trim();
-      const embKey = $('#set-emb-key').value.trim();
-      if (embKey) payload.embedding.api_key = embKey;
-    } else {
-      const embCache = $('#set-emb-cache').value.trim();
-      if (embCache) payload.embedding.cache_dir = embCache;
-    }
+    try {
+      const llmHeaders = parseExtraHeadersInput('#set-llm-headers', 'LLM_EXTRA_HEADERS');
+      if (llmHeaders !== undefined) payload.llm.extra_headers = llmHeaders;
 
-    if (rrProvider !== 'none') {
-      payload.reranker.model = $('#set-rr-model').value.trim();
-    }
-    if (rrProvider === 'custom_api') {
-      payload.reranker.base_url = $('#set-rr-url').value.trim();
-      const rrKey = $('#set-rr-key').value.trim();
-      if (rrKey) payload.reranker.api_key = rrKey;
-    } else if (rrProvider === 'local') {
-      const rrCache = $('#set-rr-cache').value.trim();
-      if (rrCache) payload.reranker.cache_dir = rrCache;
-    }
+      const llmKey = $('#set-llm-key').value.trim();
+      if (llmKey) payload.llm.api_key = llmKey;
 
-    if (parserProvider === 'docling_serve') {
-      payload.parser.docling_url = $('#set-docling-url').value.trim();
-      payload.parser.do_ocr = $('#set-docling-ocr').checked;
-      payload.parser.ocr_engine = $('#set-docling-engine').value;
-      payload.parser.ocr_lang = $('#set-docling-lang').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
-      payload.parser.do_table_structure = $('#set-docling-table').checked;
-      payload.parser.table_mode = $('#set-docling-tmode').value;
-      payload.parser.docling_timeout_secs = Number($('#set-docling-timeout').value);
-      const scaleRaw = $('#set-docling-scale').value.trim();
-      if (scaleRaw) payload.parser.images_scale = Number(scaleRaw);
-      const dKey = $('#set-docling-key').value.trim();
-      if (dKey) payload.parser.docling_api_key = dKey;
-      if (payload.parser.ocr_engine === 'vlm_api' || payload.parser.ocr_engine === 'hybrid') {
-        payload.parser.vlm_api_url = $('#set-vlm-url').value.trim();
-        payload.parser.vlm_api_model = $('#set-vlm-model').value.trim();
-        const vKey = $('#set-vlm-key').value.trim();
-        if (vKey) payload.parser.vlm_api_key = vKey;
-        payload.parser.vlm_prompt = $('#set-vlm-prompt').value.trim();
+      if (embProvider === 'openai_compatible' || embProvider === 'custom_provider') {
+        payload.embedding.base_url = $('#set-emb-url').value.trim();
+        const embKey = $('#set-emb-key').value.trim();
+        if (embKey) payload.embedding.api_key = embKey;
+        const embHeaders = parseExtraHeadersInput('#set-emb-headers', 'EMBEDDING_EXTRA_HEADERS');
+        if (embHeaders !== undefined) payload.embedding.extra_headers = embHeaders;
+      } else {
+        const embCache = $('#set-emb-cache').value.trim();
+        if (embCache) payload.embedding.cache_dir = embCache;
       }
+
+      if (rrProvider !== 'none') {
+        payload.reranker.model = $('#set-rr-model').value.trim();
+      }
+      if (rrProvider === 'custom_api' || rrProvider === 'custom_provider') {
+        payload.reranker.base_url = $('#set-rr-url').value.trim();
+        const rrKey = $('#set-rr-key').value.trim();
+        if (rrKey) payload.reranker.api_key = rrKey;
+        const rrHeaders = parseExtraHeadersInput('#set-rr-headers', 'RERANKER_EXTRA_HEADERS');
+        if (rrHeaders !== undefined) payload.reranker.extra_headers = rrHeaders;
+      } else if (rrProvider === 'local') {
+        const rrCache = $('#set-rr-cache').value.trim();
+        if (rrCache) payload.reranker.cache_dir = rrCache;
+      }
+
+      if (parserProvider === 'docling_serve') {
+        payload.parser.docling_url = $('#set-docling-url').value.trim();
+        payload.parser.do_ocr = $('#set-docling-ocr').checked;
+        payload.parser.ocr_engine = $('#set-docling-engine').value;
+        payload.parser.ocr_lang = $('#set-docling-lang').value.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
+        payload.parser.do_table_structure = $('#set-docling-table').checked;
+        payload.parser.table_mode = $('#set-docling-tmode').value;
+        payload.parser.docling_timeout_secs = Number($('#set-docling-timeout').value);
+        const batchRaw = $('#set-docling-batch').value.trim();
+        if (batchRaw !== '') payload.parser.page_batch_size = Number(batchRaw);
+        const scaleRaw = $('#set-docling-scale').value.trim();
+        if (scaleRaw) payload.parser.images_scale = Number(scaleRaw);
+        const dKey = $('#set-docling-key').value.trim();
+        if (dKey) payload.parser.docling_api_key = dKey;
+        if (payload.parser.ocr_engine === 'vlm_api' || payload.parser.ocr_engine === 'hybrid') {
+          payload.parser.vlm_api_url = $('#set-vlm-url').value.trim();
+          payload.parser.vlm_api_model = $('#set-vlm-model').value.trim();
+          const vKey = $('#set-vlm-key').value.trim();
+          if (vKey) payload.parser.vlm_api_key = vKey;
+          payload.parser.vlm_prompt = $('#set-vlm-prompt').value.trim();
+          payload.parser.vlm_custom_provider = $('#set-vlm-custom').checked;
+          if (payload.parser.ocr_engine === 'hybrid') {
+            const confRaw = $('#set-vlm-hybrid-conf').value.trim();
+            payload.parser.hybrid_min_conf = confRaw === '' ? null : Number(confRaw);
+          }
+          const vlmHeaders = parseExtraHeadersInput('#set-vlm-headers', 'DOCLING_VLM_EXTRA_HEADERS');
+          if (vlmHeaders !== undefined) payload.parser.vlm_extra_headers = vlmHeaders;
+        }
+      }
+    } catch (error) {
+      toast('warn', '自訂標頭格式錯誤', error.message);
+      return;
     }
 
     const button = $('#set-save');
@@ -1934,6 +2025,7 @@
   function mountSettings() {
     $('#set-form').addEventListener('submit', (event) => { event.preventDefault(); saveSettings(); });
     $('#set-reload').addEventListener('click', () => loadSettings());
+    $('#set-llm-provider').addEventListener('change', syncSettingsVisibility);
     $('#set-emb-provider').addEventListener('change', syncSettingsVisibility);
     $('#set-rr-provider').addEventListener('change', syncSettingsVisibility);
     $('#set-parser-provider').addEventListener('change', syncSettingsVisibility);

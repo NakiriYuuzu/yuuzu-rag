@@ -1720,6 +1720,90 @@ async fn settings_hot_reload_and_original_file_serving() {
         assert_eq!(after.llm.model, "gpt-4.1-mini");
         assert_eq!(after.sparse_provider, "cjk_jieba");
         assert_eq!(after.parser.ocr_engine, "vlm_api");
+
+        // custom_provider allows custom model names & masks extra_headers in GET/PUT responses
+        let custom_resp: UpdateSettingsResponse = h
+            .ok(h.http.put(h.url("/api/v1/settings")).json(&json!({
+                "llm": {
+                    "provider": "custom_provider",
+                    "model": "Qwen/Qwen2.5-72B",
+                    "extra_headers": { "X-Custom-Llm": "llm-hdr-secret" }
+                },
+                "parser": {
+                    "provider": "docling_serve",
+                    "docling_url": "http://127.0.0.1:5001",
+                    "ocr_engine": "vlm_api",
+                    "vlm_api_url": "http://127.0.0.1:11434/v1",
+                    "vlm_api_model": "qwen2.5-vl-72b",
+                    "vlm_custom_provider": true,
+                    "vlm_extra_headers": { "X-Custom-Vlm": "vlm-hdr-secret" }
+                }
+            })))
+            .await;
+        assert_eq!(custom_resp.settings.llm.provider, "custom_provider");
+        assert_eq!(custom_resp.settings.llm.model, "Qwen/Qwen2.5-72B");
+        assert_eq!(
+            custom_resp.settings.llm.extra_header_names,
+            vec!["x-custom-llm".to_owned()]
+        );
+        assert!(custom_resp.settings.parser.vlm_custom_provider);
+        assert_eq!(
+            custom_resp.settings.parser.vlm_extra_header_names,
+            vec!["x-custom-vlm".to_owned()]
+        );
+        let raw_custom = serde_json::to_string(&custom_resp.settings).unwrap();
+        assert!(!raw_custom.contains("llm-hdr-secret"));
+        assert!(!raw_custom.contains("vlm-hdr-secret"));
+
+        // Omitting extra_headers keeps existing headers; passing {} clears them
+        let kept: UpdateSettingsResponse = h
+            .ok(h.http.put(h.url("/api/v1/settings")).json(&json!({
+                "llm": { "temperature": 0.3 }
+            })))
+            .await;
+        assert_eq!(
+            kept.settings.llm.extra_header_names,
+            vec!["x-custom-llm".to_owned()]
+        );
+        let cleared: UpdateSettingsResponse = h
+            .ok(h.http.put(h.url("/api/v1/settings")).json(&json!({
+                "llm": { "extra_headers": {} },
+                "parser": { "vlm_extra_headers": {} }
+            })))
+            .await;
+        assert!(cleared.settings.llm.extra_header_names.is_empty());
+        assert!(cleared.settings.parser.vlm_extra_header_names.is_empty());
+
+        // hybrid_min_conf and page_batch_size hot-reload, validate, and clear via null
+        let hybrid_cfg: UpdateSettingsResponse = h
+            .ok(h.http.put(h.url("/api/v1/settings")).json(&json!({
+                "parser": {
+                    "ocr_engine": "hybrid",
+                    "hybrid_min_conf": 0.95,
+                    "page_batch_size": 8
+                }
+            })))
+            .await;
+        assert_eq!(hybrid_cfg.settings.parser.ocr_engine, "hybrid");
+        assert!((hybrid_cfg.settings.parser.hybrid_min_conf.unwrap() - 0.95).abs() < 1e-4);
+        assert_eq!(hybrid_cfg.settings.parser.page_batch_size, 8);
+        assert!(hybrid_cfg.reloaded.contains(&"parser".to_owned()));
+
+        let bad_conf = h
+            .http
+            .put(h.url("/api/v1/settings"))
+            .json(&json!({ "parser": { "hybrid_min_conf": 1.5 } }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_conf.status(), StatusCode::BAD_REQUEST);
+
+        let cleared_conf: UpdateSettingsResponse = h
+            .ok(h.http.put(h.url("/api/v1/settings")).json(&json!({
+                "parser": { "hybrid_min_conf": null }
+            })))
+            .await;
+        assert_eq!(cleared_conf.settings.parser.hybrid_min_conf, None);
     })
     .await;
 }

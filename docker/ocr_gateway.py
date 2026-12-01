@@ -19,8 +19,13 @@ OCR engines alongside Docling's standard and VLM pipelines:
   pages the local engine is unsure of are re-read by the OpenAI-compatible vision
   model described in `vlm_pipeline_model_api`. A page whose remote call fails keeps
   its local text. Needs `DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true`.
+- `vlm_api`: every page is rendered and sent directly to the OpenAI-compatible
+  vision model in `vlm_pipeline_model_api` via `_vlm_transcribe` (retries with
+  `max_tokens` when an endpoint rejects `max_completion_tokens`, and fails
+  explicitly on remote errors instead of emitting blank pages). Needs
+  `DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true`.
 - All other compliant engines (`tesseract`, `tesserocr`, `easyocr`,
-  `granite_docling`, `granite_vision`, `smoldocling`, `vlm_api`) are forwarded
+  `granite_docling`, `granite_vision`, `smoldocling`) are forwarded
   verbatim to the in-process `docling-serve` ASGI application.
 """
 
@@ -58,11 +63,11 @@ LOW_DPI_THRESHOLD = 90.0
 # Hybrid escalation thresholds, measured on 20 real and degraded pages: Nemotron's mean
 # greedy-token probability over text was >= 0.987 on pages it read well and <= 0.971 on
 # pages it misread; NDLOCR-Lite's character-weighted line confidence was >= 0.937 and <= 0.898.
-HYBRID_NEMOTRON_MIN_CONF = 0.98
-HYBRID_NDLOCR_MIN_CONF = 0.92
+HYBRID_NEMOTRON_MIN_CONF = max(0.0, min(1.0, float(os.environ.get("HYBRID_NEMOTRON_MIN_CONF", "0.98"))))
+HYBRID_NDLOCR_MIN_CONF = max(0.0, min(1.0, float(os.environ.get("HYBRID_NDLOCR_MIN_CONF", "0.92"))))
 VLM_MAX_SIDE = 2000
 # Keeps one stalled remote page well inside the client's whole-document timeout.
-VLM_PAGE_TIMEOUT_CAP_SECS = 120.0
+VLM_PAGE_TIMEOUT_CAP_SECS = max(10.0, float(os.environ.get("DOCLING_VLM_PAGE_TIMEOUT_SECS", "120")))
 
 # NDLOCR-Lite is trained on Japanese print and answers Traditional Chinese pages with
 # shinjitai and katakana look-alikes; only forms Traditional Chinese never uses are folded.
@@ -90,12 +95,17 @@ BANNED_MARKERS = (
     "surya-ocr-2",
 )
 
-CUSTOM_ENGINES = {"nemotron_parse", "tesseract_best", "ndlocr_lite", "hybrid"}
+CUSTOM_ENGINES = {"nemotron_parse", "tesseract_best", "ndlocr_lite", "hybrid", "vlm_api"}
 
 _nemotron_lock = threading.Lock()
 _nemotron_bundle: tuple[Any, Any, Any, str, Any] | None = None
 _tess_best_lock = threading.Lock()
 _tess_best_converters: dict[tuple[Any, ...], Any] = {}
+
+
+def _is_vlm_custom_provider(fields: dict[str, list[str]]) -> bool:
+    vals = fields.get("vlm_custom_provider", ())
+    return len(vals) == 1 and (vals[0] or "").strip().lower() in ("true", "1", "yes")
 
 
 def _check_compliance(fields: dict[str, list[str]]) -> str | None:
@@ -104,7 +114,6 @@ def _check_compliance(fields: dict[str, list[str]]) -> str | None:
         "ocr_preset",
         "vlm_pipeline_model",
         "vlm_pipeline_model_local",
-        "vlm_pipeline_model_api",
     )
     for key in keys:
         for val in fields.get(key, ()):
@@ -113,6 +122,23 @@ def _check_compliance(fields: dict[str, list[str]]) -> str | None:
                 if marker in low:
                     return (
                         f"{key} is excluded by the model-origin policy (matched `{marker}`)"
+                    )
+    if not _is_vlm_custom_provider(fields):
+        for raw in fields.get("vlm_pipeline_model_api", ()):
+            target = raw
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict):
+                    params = parsed.get("params")
+                    if isinstance(params, dict) and isinstance(params.get("model"), str):
+                        target = params["model"]
+            except Exception:
+                pass
+            low = target.lower()
+            for marker in BANNED_MARKERS:
+                if marker in low:
+                    return (
+                        f"vlm_pipeline_model_api is excluded by the model-origin policy (matched `{marker}`)"
                     )
     return None
 
@@ -142,8 +168,55 @@ def _parse_multipart(content_type: str, body: bytes) -> tuple[dict[str, list[str
     return fields, files
 
 
-def _render_file_pages(filename: str, data: bytes, images_scale: float) -> list[tuple[Any, float, float]]:
-    """Return list of `(PIL.Image RGB, page_width_pt, page_height_pt)`."""
+def _parse_page_range(fields: dict[str, list[str]]) -> tuple[int, int] | None:
+    vals = [v.strip() for v in fields.get("page_range", ()) if v and v.strip()]
+    if not vals:
+        return None
+    parts: list[str] = []
+    for val in vals:
+        cleaned = val.strip("[]() ")
+        if "," in cleaned:
+            parts.extend(p.strip() for p in cleaned.split(",") if p.strip())
+        elif "-" in cleaned and not cleaned.startswith("-"):
+            parts.extend(p.strip() for p in cleaned.split("-", 1) if p.strip())
+        else:
+            parts.append(cleaned)
+    if len(parts) != 2:
+        raise ValueError(f"page_range must provide 2 positive integers [start, end], got {vals!r}")
+    start, end = int(parts[0]), int(parts[1])
+    if start < 1 or end < start:
+        raise ValueError(f"page_range requires 1 <= start <= end, got ({start}, {end})")
+    return (start, end)
+
+
+def _parse_hybrid_min_conf(fields: dict[str, list[str]]) -> float | None:
+    vals = [v.strip() for v in fields.get("hybrid_min_conf", ()) if v and v.strip()]
+    if not vals:
+        return None
+    val = float(vals[-1])
+    if not (0.0 <= val <= 1.0):
+        raise ValueError(f"hybrid_min_conf must be within 0.0..=1.0, got {val}")
+    return val
+
+
+def _page_indices(total: int, page_range: tuple[int, int] | None) -> range:
+    if total <= 0:
+        return range(0)
+    if page_range is None:
+        return range(total)
+    start, end = page_range
+    lo = max(0, start - 1)
+    hi = min(total, end)
+    return range(lo, hi) if lo < hi else range(0)
+
+
+def _render_file_pages(
+    filename: str,
+    data: bytes,
+    images_scale: float,
+    page_range: tuple[int, int] | None = None,
+) -> list[tuple[int, Any, float, float]]:
+    """Return list of `(page_no_1based, PIL.Image RGB, page_width_pt, page_height_pt)`."""
     from PIL import Image
 
     ext = Path(filename).suffix.lower()
@@ -152,31 +225,35 @@ def _render_file_pages(filename: str, data: bytes, images_scale: float) -> list[
 
         dpi_scale = max(1.0, min(4.0, images_scale)) * (100.0 / 72.0)  # scale=2.0 -> 200 DPI
         pdf = pdfium.PdfDocument(data)
-        pages: list[tuple[Any, float, float]] = []
+        pages: list[tuple[int, Any, float, float]] = []
         try:
-            for idx in range(len(pdf)):
+            for idx in _page_indices(len(pdf), page_range):
                 page = pdf[idx]
                 w_pt, h_pt = page.get_size()
                 bmp = page.render(scale=dpi_scale)
                 img = bmp.to_pil().convert("RGB")
-                pages.append((img, float(w_pt), float(h_pt)))
+                pages.append((idx + 1, img, float(w_pt), float(h_pt)))
         finally:
             pdf.close()
         return pages
+    if page_range is not None and not (page_range[0] <= 1 <= page_range[1]):
+        return []
     img = Image.open(io.BytesIO(data)).convert("RGB")
-    return [(img, float(img.width), float(img.height))]
+    return [(1, img, float(img.width), float(img.height))]
 
 
-def _low_dpi_rasters(data: bytes) -> dict[int, tuple[Any, tuple[float, float, float, float]]]:
+def _low_dpi_rasters(
+    data: bytes, page_range: tuple[int, int] | None = None
+) -> dict[int, tuple[Any, tuple[float, float, float, float]]]:
     """Native raster and its TOPLEFT region `(l, t, w, h)` in points for image-only PDF pages
-    scanned below `LOW_DPI_THRESHOLD`, keyed by 0-based page index."""
+    scanned below `LOW_DPI_THRESHOLD`, keyed by 1-based page number."""
     import pypdfium2 as pdfium
     import pypdfium2.raw as pdfium_c
 
     found: dict[int, tuple[Any, tuple[float, float, float, float]]] = {}
     pdf = pdfium.PdfDocument(data)
     try:
-        for idx in range(len(pdf)):
+        for idx in _page_indices(len(pdf), page_range):
             try:
                 page = pdf[idx]
                 objs = list(page.get_objects())
@@ -194,7 +271,7 @@ def _low_dpi_rasters(data: bytes) -> dict[int, tuple[Any, tuple[float, float, fl
                 raw = image.get_bitmap(render=False).to_pil().convert("RGB")
                 left, bottom, right, top = image.get_bounds()
                 _, h_pt = page.get_size()
-                found[idx] = (raw, (float(left), float(h_pt - top), float(right - left), float(top - bottom)))
+                found[idx + 1] = (raw, (float(left), float(h_pt - top), float(right - left), float(top - bottom)))
             except Exception as exc:
                 _log.warning("Page %d keeps the rendered image (native raster unavailable: %s)", idx + 1, exc)
     finally:
@@ -450,23 +527,51 @@ def _text_token_confidence(steps: list[Any], out_ids: Any, tokenizer: Any) -> li
     return result
 
 
+def _nemotron_local_boxes(
+    raw: str, rl: float, rt: float, rw: float, rh: float
+) -> list[tuple[str, dict[str, Any]]]:
+    boxes: list[tuple[str, dict[str, Any]]] = []
+    for m in _NEMOTRON_BLOCK_RE.finditer(raw):
+        body = m.group(3).strip()
+        if not body:
+            continue
+        x0, y0, x1, y1 = float(m.group(1)), float(m.group(2)), float(m.group(4)), float(m.group(5))
+        bbox = {
+            "l": round(rl + x0 * rw, 2),
+            "t": round(rt + y0 * rh, 2),
+            "r": round(rl + x1 * rw, 2),
+            "b": round(rt + y1 * rh, 2),
+            "coord_origin": "TOPLEFT",
+        }
+        boxes.append((_strip_inline_bold(body), bbox))
+    return boxes
+
+
 def _run_nemotron_sync(
-    filename: str, data: bytes, images_scale: float, vlm: dict[str, Any] | None = None
+    filename: str,
+    data: bytes,
+    images_scale: float,
+    vlm: dict[str, Any] | None = None,
+    *,
+    min_conf: float | None = None,
+    page_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     import torch
     from PIL import Image
     from transformers import LogitsProcessorList
 
-    pages = _render_file_pages(filename, data, images_scale)
-    natives = _low_dpi_rasters(data) if Path(filename).suffix.lower() == ".pdf" else {}
+    pages = _render_file_pages(filename, data, images_scale, page_range=page_range)
+    if not pages:
+        return _document_payload(filename, _new_docling_doc(filename), [] if vlm is not None else None)
+    natives = _low_dpi_rasters(data, page_range=page_range) if Path(filename).suffix.lower() == ".pdf" else {}
     model, processor, generation, device, dtype = _load_nemotron()
     canvas_h, canvas_w = processor.image_processor.final_size
     task_prompt = "</s><s><predict_bbox><predict_classes><output_markdown><predict_text_in_pic>"
 
     model_images: list[Any] = []
     regions: list[tuple[float, float, float, float]] = []
-    for idx, (img, w_pt, h_pt) in enumerate(pages):
-        native = natives.get(idx)
+    for page_no, img, w_pt, h_pt in pages:
+        native = natives.get(page_no)
         if native is None:
             model_images.append(img)
             regions.append((0.0, 0.0, w_pt, h_pt))
@@ -502,18 +607,24 @@ def _run_nemotron_sync(
 
     missed = _ndlocr_for_sparse_pages(pages, raws)
     vertical = {i: lines for i, lines in missed.items() if _mostly_vertical(lines)}
+    threshold = HYBRID_NEMOTRON_MIN_CONF if min_conf is None else min_conf
     escalated: dict[int, str] = {}
     if vlm is not None:
-        hard = sorted({i for i, conf in enumerate(confs) if conf < HYBRID_NEMOTRON_MIN_CONF} | set(missed))
-        escalated = _vlm_transcribe(vlm, {i: pages[i][0] for i in hard})
+        hard = sorted({i for i, conf in enumerate(confs) if conf < threshold} | set(missed))
+        escalated = _vlm_transcribe(vlm, {pages[i][0]: pages[i][1] for i in hard})
     doc = _new_docling_doc(filename)
-    for page_idx, ((img, w_pt, h_pt), raw, (rl, rt, rw, rh)) in enumerate(zip(pages, raws, regions), start=1):
-        doc["pages"][str(page_idx)] = {"size": {"width": w_pt, "height": h_pt}, "page_no": page_idx}
-        if page_idx - 1 in escalated:
-            _append_markdown(doc, escalated[page_idx - 1], page_idx, w_pt, h_pt)
+    for idx, ((page_no, img, w_pt, h_pt), raw, (rl, rt, rw, rh)) in enumerate(zip(pages, raws, regions)):
+        doc["pages"][str(page_no)] = {"size": {"width": w_pt, "height": h_pt}, "page_no": page_no}
+        if page_no in escalated:
+            local_boxes = (
+                _ndlocr_local_boxes(missed[idx], img.size, w_pt, h_pt)
+                if idx in missed
+                else _nemotron_local_boxes(raw, rl, rt, rw, rh)
+            )
+            _append_markdown(doc, escalated[page_no], page_no, w_pt, h_pt, img=img, local_boxes=local_boxes)
             continue
-        if page_idx - 1 in vertical:
-            _append_ndlocr_lines(doc, vertical[page_idx - 1], page_idx, img.size, w_pt, h_pt)
+        if idx in vertical:
+            _append_ndlocr_lines(doc, vertical[idx], page_no, img.size, w_pt, h_pt)
             continue
 
         matches = list(_NEMOTRON_BLOCK_RE.finditer(raw))
@@ -524,7 +635,7 @@ def _run_nemotron_sync(
                     doc,
                     label="text",
                     text=_strip_inline_bold(fallback),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox={"l": 0.0, "t": 0.0, "r": w_pt, "b": h_pt, "coord_origin": "TOPLEFT"},
                 )
             continue
@@ -553,7 +664,7 @@ def _run_nemotron_sync(
                     doc,
                     label=cls_low.replace("-", "_"),
                     text=_strip_inline_bold(body),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox=bbox,
                     content_layer="furniture",
                 )
@@ -562,7 +673,7 @@ def _run_nemotron_sync(
                     doc,
                     label="title",
                     text=_clean_heading_text(body),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox=bbox,
                 )
             elif cls_low == "section-header":
@@ -570,20 +681,20 @@ def _run_nemotron_sync(
                     doc,
                     label="section_header",
                     text=_clean_heading_text(body),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox=bbox,
                     level=1,
                 )
             elif cls_low == "table" or "\\begin{tabular}" in body:
                 rows = _parse_latex_tabular(body) if "\\begin{tabular}" in body else _parse_markdown_table(body)
                 if rows:
-                    _append_table(doc, rows=rows, page_no=page_idx, bbox=bbox)
+                    _append_table(doc, rows=rows, page_no=page_no, bbox=bbox)
                 else:
                     _append_text(
                         doc,
                         label="text",
                         text=_strip_inline_bold(body),
-                        page_no=page_idx,
+                        page_no=page_no,
                         bbox=bbox,
                     )
             elif cls_low == "list-item":
@@ -591,7 +702,7 @@ def _run_nemotron_sync(
                     doc,
                     label="list_item",
                     text=_strip_inline_bold(body),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox=bbox,
                 )
             else:
@@ -600,38 +711,43 @@ def _run_nemotron_sync(
                     doc,
                     label="text",
                     text=_strip_inline_bold(body),
-                    page_no=page_idx,
+                    page_no=page_no,
                     bbox=bbox,
                 )
 
-    return _document_payload(filename, doc, escalated if vlm is not None else None)
+    return _document_payload(filename, doc, sorted(escalated) if vlm is not None else None)
 
 
-def _document_payload(filename: str, doc: dict[str, Any], vlm_pages: dict[int, str] | None) -> dict[str, Any]:
+def _document_payload(filename: str, doc: dict[str, Any], vlm_pages: list[int] | None) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "document": {"filename": filename, "json_content": doc},
         "status": "success",
         "errors": [],
     }
     if vlm_pages is not None:
-        payload["vlm_pages"] = sorted(i + 1 for i in vlm_pages)
+        payload["vlm_pages"] = sorted(vlm_pages)
     return payload
 
 
-def _hybrid_vlm_options(fields: dict[str, list[str]]) -> dict[str, Any]:
+def _vlm_api_options(fields: dict[str, list[str]], engine: str = "hybrid") -> dict[str, Any]:
     if os.environ.get("DOCLING_SERVE_ENABLE_REMOTE_SERVICES", "").strip().lower() not in ("true", "1", "yes"):
-        raise RuntimeError("hybrid sends hard pages to a remote model; set DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true")
+        raise RuntimeError(f"{engine} sends pages to a remote model; set DOCLING_SERVE_ENABLE_REMOTE_SERVICES=true")
     raw = (fields.get("vlm_pipeline_model_api", [""])[0] or "").strip()
     options = json.loads(raw) if raw else {}
     if not isinstance(options, dict) or not options.get("url"):
-        raise RuntimeError("hybrid needs vlm_pipeline_model_api with a url (DOCLING_VLM_API_URL / DOCLING_VLM_API_MODEL)")
+        raise RuntimeError(
+            f"{engine} needs vlm_pipeline_model_api with a url (DOCLING_VLM_API_URL / DOCLING_VLM_API_MODEL)"
+        )
     return options
 
 
-def _vlm_transcribe(options: dict[str, Any], images: dict[int, Any]) -> dict[int, str]:
+def _vlm_transcribe(options: dict[str, Any], images: dict[int, Any], *, strict: bool = False) -> dict[int, str]:
     """Markdown per page index from the OpenAI-compatible chat endpoint in `options`
-    (the docling `vlm_pipeline_model_api` shape). Pages whose call fails are left out."""
+    (the docling `vlm_pipeline_model_api` shape). When `strict` is False (hybrid),
+    pages whose call fails are left out so local OCR text is kept; when True (vlm_api),
+    any remote failure raises instead of emitting blank pages."""
     import base64
+    import urllib.error
     import urllib.request
     from concurrent.futures import ThreadPoolExecutor
 
@@ -644,6 +760,13 @@ def _vlm_transcribe(options: dict[str, Any], images: dict[int, Any]) -> dict[int
     base = dict(options.get("params", {}))
     if "temperature" in options:
         base["temperature"] = options["temperature"]
+
+    def post_chat(payload: dict[str, Any]) -> dict[str, Any]:
+        request = urllib.request.Request(
+            options["url"], data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST"
+        )
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read())
 
     def transcribe(img: Any) -> str:
         scale = min(1.0, VLM_MAX_SIDE / max(img.size))
@@ -664,34 +787,272 @@ def _vlm_transcribe(options: dict[str, Any], images: dict[int, Any]) -> dict[int
                 }
             ],
         }
-        request = urllib.request.Request(
-            options["url"], data=json.dumps(body).encode("utf-8"), headers=headers, method="POST"
-        )
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            choice = json.loads(response.read())["choices"][0]
+        try:
+            data = post_chat(body)
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read(512).decode("utf-8", errors="replace").strip()
+            except Exception:
+                pass
+            if exc.code in (400, 422) and "max_completion_tokens" in body and "max_tokens" not in body:
+                fallback_body = dict(body)
+                fallback_body["max_tokens"] = fallback_body.pop("max_completion_tokens")
+                try:
+                    data = post_chat(fallback_body)
+                except urllib.error.HTTPError as retry_exc:
+                    retry_body = ""
+                    try:
+                        retry_body = retry_exc.read(512).decode("utf-8", errors="replace").strip()
+                    except Exception:
+                        pass
+                    raise RuntimeError(
+                        f"HTTP {retry_exc.code}: {retry_body or retry_exc.reason}"
+                    ) from retry_exc
+            else:
+                raise RuntimeError(f"HTTP {exc.code}: {err_body or exc.reason}") from exc
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError("VLM response returned no choices")
+        choice = choices[0]
         if choice.get("finish_reason") == "length":
             _log.warning("Remote transcription hit the token limit; the page text may be cut short")
-        return (choice.get("message", {}).get("content") or "").strip()
+        content = choice.get("message", {}).get("content")
+        if isinstance(content, list):
+            text = "".join(
+                part.get("text", "")
+                for part in content
+                if isinstance(part, dict) and isinstance(part.get("text"), str)
+            )
+        else:
+            text = content or ""
+        return text.strip()
 
     out: dict[int, str] = {}
+    errors: list[tuple[int, Exception]] = []
     with ThreadPoolExecutor(max_workers=max(1, int(options.get("concurrency", 4)))) as pool:
         futures = {i: pool.submit(transcribe, img) for i, img in images.items()}
-        for i, future in futures.items():
+        for page_no, future in futures.items():
             try:
                 text = future.result()
             except Exception as exc:
-                _log.warning("Page %d keeps its local text (remote transcription failed: %s)", i + 1, exc)
+                if strict:
+                    errors.append((page_no, exc))
+                else:
+                    _log.warning("Page %d keeps its local text (remote transcription failed: %s)", page_no, exc)
                 continue
             if text:
-                out[i] = text
-    _log.info("Hybrid OCR: %d of %d hard pages re-read remotely", len(out), len(images))
+                out[page_no] = text
+    if strict and errors:
+        errors.sort(key=lambda pair: pair[0])
+        summary = "; ".join(f"page {p}: {e}" for p, e in errors[:3])
+        if len(errors) > 3:
+            summary += f" (+{len(errors) - 3} more)"
+        raise RuntimeError(f"VLM transcription failed ({len(errors)}/{len(images)} pages): {summary}")
+    mode = "VLM API OCR" if strict else "Hybrid OCR"
+    _log.info("%s: %d of %d pages transcribed remotely", mode, len(out), len(images))
     return out
 
 
-def _append_markdown(doc: dict[str, Any], markdown: str, page_no: int, w_pt: float, h_pt: float) -> None:
-    """Append a page transcribed as Markdown; every item spans the whole page."""
-    bbox = {"l": 0.0, "t": 0.0, "r": w_pt, "b": h_pt, "coord_origin": "TOPLEFT"}
+def _run_vlm_api_sync(
+    filename: str,
+    data: bytes,
+    images_scale: float,
+    vlm: dict[str, Any],
+    *,
+    page_range: tuple[int, int] | None = None,
+) -> dict[str, Any]:
+    pages = _render_file_pages(filename, data, images_scale, page_range=page_range)
+    if not pages:
+        return _document_payload(filename, _new_docling_doc(filename), [])
+    transcribed = _vlm_transcribe(vlm, {page_no: img for page_no, img, _, _ in pages}, strict=True)
+    doc = _new_docling_doc(filename)
+    for page_no, img, w_pt, h_pt in pages:
+        doc["pages"][str(page_no)] = {"size": {"width": w_pt, "height": h_pt}, "page_no": page_no}
+        if page_no in transcribed:
+            _append_markdown(doc, transcribed[page_no], page_no, w_pt, h_pt, img=img)
+    return _document_payload(filename, doc, sorted(transcribed))
+
+
+_MATCH_CHAR_RE = re.compile(r"[\w\u3400-\u9fff\uf900-\ufaff]", re.UNICODE)
+
+
+def _match_grams(text: str) -> set[str]:
+    chars = "".join(_MATCH_CHAR_RE.findall(text.lower()))
+    if len(chars) <= 2:
+        return {chars} if chars else set()
+    return {chars[i : i + 2] for i in range(len(chars) - 1)}
+
+
+def _match_local_bbox(
+    text: str,
+    local_boxes: list[tuple[str, dict[str, Any]]] | None,
+    w_pt: float,
+    h_pt: float,
+) -> dict[str, Any] | None:
+    if not local_boxes:
+        return None
+    target_grams = _match_grams(text)
+    if not target_grams:
+        return None
+    target_norm = "".join(_MATCH_CHAR_RE.findall(text.lower()))
+    matched: list[dict[str, Any]] = []
+    for local_text, box in local_boxes:
+        if not isinstance(box, dict):
+            continue
+        local_norm = "".join(_MATCH_CHAR_RE.findall(local_text.lower()))
+        if not local_norm:
+            continue
+        if len(local_norm) >= 2 and (local_norm in target_norm or target_norm in local_norm):
+            matched.append(box)
+            continue
+        local_grams = _match_grams(local_text)
+        if not local_grams:
+            continue
+        overlap = len(target_grams & local_grams) / min(len(target_grams), len(local_grams))
+        if overlap >= 0.25:
+            matched.append(box)
+    if not matched:
+        return None
+    left = max(0.0, min(float(b["l"]) for b in matched))
+    top = max(0.0, min(float(b["t"]) for b in matched))
+    right = min(w_pt, max(float(b["r"]) for b in matched))
+    bottom = min(h_pt, max(float(b["b"]) for b in matched))
+    if right <= left or bottom <= top:
+        return None
+    return {
+        "l": round(left, 2),
+        "t": round(top, 2),
+        "r": round(right, 2),
+        "b": round(bottom, 2),
+        "coord_origin": "TOPLEFT",
+    }
+
+
+def _detect_ink_bands(
+    img: Any, w_pt: float, h_pt: float
+) -> tuple[tuple[float, float, float, float], list[tuple[float, float]]]:
+    """Return `(content_box_pt, vertical_ink_bands_pt)` by thresholding grayscale luminance."""
+    full = (0.0, 0.0, w_pt, h_pt)
+    if img is None or w_pt <= 0 or h_pt <= 0:
+        return full, []
+    try:
+        from PIL import Image
+
+        gray = img.convert("L")
+        tw = min(240, max(1, gray.width))
+        th = max(1, round(gray.height * (tw / max(1, gray.width))))
+        if tw < gray.width:
+            gray = gray.resize((tw, th), Image.Resampling.BILINEAR)
+        raw = gray.tobytes()
+        hist = [0] * 256
+        for b in raw:
+            hist[b] += 1
+        target_p90 = int(len(raw) * 0.90)
+        acc = 0
+        bg = 255
+        for val in range(256):
+            acc += hist[val]
+            if acc >= target_p90:
+                bg = val
+                break
+        cutoff = bg - max(18, int(bg * 0.12))
+        if cutoff <= 0:
+            return full, []
+        row_counts = [0] * th
+        col_counts = [0] * tw
+        total_ink = 0
+        for y in range(th):
+            row = raw[y * tw : (y + 1) * tw]
+            rc = 0
+            for x, px in enumerate(row):
+                if px < cutoff:
+                    rc += 1
+                    col_counts[x] += 1
+            row_counts[y] = rc
+            total_ink += rc
+        if total_ink < max(4, int(tw * th * 0.001)):
+            return full, []
+        min_row_px = max(1, int(tw * 0.005))
+        min_col_px = max(1, int(th * 0.005))
+        ys = [y for y, c in enumerate(row_counts) if c >= min_row_px]
+        xs = [x for x, c in enumerate(col_counts) if c >= min_col_px]
+        if not ys or not xs:
+            return full, []
+        sx = w_pt / tw
+        sy = h_pt / th
+        pad_x = w_pt * 0.015
+        pad_y = h_pt * 0.015
+        cl = max(0.0, xs[0] * sx - pad_x)
+        cr = min(w_pt, (xs[-1] + 1) * sx + pad_x)
+        ct = max(0.0, ys[0] * sy - pad_y)
+        cb = min(h_pt, (ys[-1] + 1) * sy + pad_y)
+        bands: list[tuple[float, float]] = []
+        band_start: int | None = None
+        gap = 0
+        for y in range(ys[0], ys[-1] + 1):
+            if row_counts[y] >= min_row_px:
+                if band_start is None:
+                    band_start = y
+                gap = 0
+            elif band_start is not None:
+                gap += 1
+                if gap >= 2:
+                    bands.append((max(ct, band_start * sy), min(cb, (y - gap + 1) * sy)))
+                    band_start = None
+                    gap = 0
+        if band_start is not None:
+            bands.append((max(ct, band_start * sy), min(cb, (ys[-1] + 1) * sy)))
+        return (cl, ct, cr, cb), bands
+    except Exception:
+        return full, []
+
+
+def _proportional_band_bbox(
+    start_ratio: float,
+    end_ratio: float,
+    content_box: tuple[float, float, float, float],
+    bands: list[tuple[float, float]],
+) -> dict[str, Any]:
+    cl, ct, cr, cb = content_box
+    ch = max(1.0, cb - ct)
+    y0 = ct + start_ratio * ch
+    y1 = ct + end_ratio * ch
+    min_h = max(ch * 0.04, 8.0)
+    if y1 - y0 < min_h:
+        mid = (y0 + y1) / 2.0
+        y0 = max(ct, mid - min_h / 2.0)
+        y1 = min(cb, y0 + min_h)
+    if bands:
+        touching = [b for b in bands if b[1] >= y0 and b[0] <= y1]
+        if touching:
+            snapped_t = min(y0, touching[0][0])
+            snapped_b = max(y1, touching[-1][1])
+            if (snapped_b - snapped_t) <= max((y1 - y0) * 2.2, ch * 0.35):
+                y0, y1 = snapped_t, snapped_b
+    return {
+        "l": round(cl, 2),
+        "t": round(max(ct, y0), 2),
+        "r": round(cr, 2),
+        "b": round(min(cb, max(y1, y0 + 1.0)), 2),
+        "coord_origin": "TOPLEFT",
+    }
+
+
+def _append_markdown(
+    doc: dict[str, Any],
+    markdown: str,
+    page_no: int,
+    w_pt: float,
+    h_pt: float,
+    *,
+    img: Any = None,
+    local_boxes: list[tuple[str, dict[str, Any]]] | None = None,
+) -> None:
+    """Append a page transcribed as Markdown using matched local OCR bboxes when available,
+    falling back to margin-trimmed proportional ink-band bboxes."""
     text = re.sub(r"^```[\w-]*\n|\n?```$", "", markdown.strip())
+    items: list[tuple[str, Any, str, int]] = []
     paragraph: list[str] = []
     table: list[str] = []
 
@@ -699,10 +1060,12 @@ def _append_markdown(doc: dict[str, Any], markdown: str, page_no: int, w_pt: flo
         if table:
             rows = _parse_markdown_table("\n".join(table))
             if rows:
-                _append_table(doc, rows=rows, page_no=page_no, bbox=bbox)
+                flat = " ".join(" ".join(r) for r in rows)
+                items.append(("table", rows, flat, max(2, len(rows) * 2)))
             table.clear()
         if paragraph:
-            _append_text(doc, label="text", text=_strip_inline_bold("\n".join(paragraph)), page_no=page_no, bbox=bbox)
+            joined = _strip_inline_bold("\n".join(paragraph))
+            items.append(("text", joined, joined, max(1, len(paragraph))))
             paragraph.clear()
 
     for line in text.splitlines():
@@ -717,19 +1080,36 @@ def _append_markdown(doc: dict[str, Any], markdown: str, page_no: int, w_pt: flo
         if table or not s or heading or item:
             flush()
         if heading:
-            _append_text(
-                doc,
-                label="section_header",
-                text=_clean_heading_text(heading.group(2)),
-                page_no=page_no,
-                bbox=bbox,
-                level=len(heading.group(1)),
-            )
+            cleaned = _clean_heading_text(heading.group(2))
+            items.append(("section_header", (len(heading.group(1)), cleaned), cleaned, 1))
         elif item:
-            _append_text(doc, label="list_item", text=_strip_inline_bold(item.group(1)), page_no=page_no, bbox=bbox)
+            cleaned = _strip_inline_bold(item.group(1))
+            items.append(("list_item", cleaned, cleaned, 1))
         elif s:
             paragraph.append(s)
     flush()
+    if not items:
+        return
+
+    content_box, bands = _detect_ink_bands(img, w_pt, h_pt)
+    total_weight = sum(w for _, _, _, w in items) or 1
+    cursor = 0
+    for kind, payload, match_text, weight in items:
+        start_ratio = cursor / total_weight
+        cursor += weight
+        end_ratio = cursor / total_weight
+        bbox = _match_local_bbox(match_text, local_boxes, w_pt, h_pt)
+        if bbox is None:
+            bbox = _proportional_band_bbox(start_ratio, end_ratio, content_box, bands)
+        if kind == "table":
+            _append_table(doc, rows=payload, page_no=page_no, bbox=bbox)
+        elif kind == "section_header":
+            level, title = payload
+            _append_text(doc, label="section_header", text=title, page_no=page_no, bbox=bbox, level=level)
+        elif kind == "list_item":
+            _append_text(doc, label="list_item", text=payload, page_no=page_no, bbox=bbox)
+        else:
+            _append_text(doc, label="text", text=payload, page_no=page_no, bbox=bbox)
 
 
 def _run_tesseract_best_sync(
@@ -739,6 +1119,8 @@ def _run_tesseract_best_sync(
     force_ocr: bool,
     do_table_structure: bool,
     table_mode: str,
+    *,
+    page_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
     from docling.datamodel.base_models import DocumentStream, InputFormat
     from docling.datamodel.pipeline_options import (
@@ -777,7 +1159,7 @@ def _run_tesseract_best_sync(
             _tess_best_converters[key] = converter
 
     stream = DocumentStream(name=filename, stream=io.BytesIO(data))
-    result = converter.convert(stream)
+    result = converter.convert(stream, page_range=page_range) if page_range is not None else converter.convert(stream)
     return {
         "document": {
             "filename": filename,
@@ -897,7 +1279,33 @@ def _ndlocr_confidence(lines: list[_NdlLine]) -> float:
     return sum(len(t) * conf for t, _, _, conf in lines) / total if total else 0.0
 
 
-def _ndlocr_for_sparse_pages(pages: list[tuple[Any, float, float]], raws: list[str]) -> dict[int, list[_NdlLine]]:
+def _ndlocr_local_boxes(
+    lines: list[_NdlLine], img_size: tuple[int, int], w_pt: float, h_pt: float
+) -> list[tuple[str, dict[str, Any]]]:
+    sx = w_pt / max(1, img_size[0])
+    sy = h_pt / max(1, img_size[1])
+    out: list[tuple[str, dict[str, Any]]] = []
+    for text, box, *_ in lines:
+        if box is None:
+            continue
+        out.append(
+            (
+                text,
+                {
+                    "l": round(box[0] * sx, 2),
+                    "t": round(box[1] * sy, 2),
+                    "r": round(box[2] * sx, 2),
+                    "b": round(box[3] * sy, 2),
+                    "coord_origin": "TOPLEFT",
+                },
+            )
+        )
+    return out
+
+
+def _ndlocr_for_sparse_pages(
+    pages: list[tuple[int, Any, float, float]], raws: list[str]
+) -> dict[int, list[_NdlLine]]:
     """NDLOCR-Lite lines for pages where Nemotron returned little text and NDLOCR-Lite reads more,
     as happens on vertical writing, which Nemotron does not read."""
     sparse = [
@@ -906,7 +1314,7 @@ def _ndlocr_for_sparse_pages(pages: list[tuple[Any, float, float]], raws: list[s
     if not sparse or not _ndlocr_exe():
         return {}
     try:
-        read = _ndlocr_read([pages[i][0] for i in sparse])
+        read = _ndlocr_read([pages[i][1] for i in sparse])
     except Exception as exc:
         _log.warning("NDLOCR-Lite second read skipped: %s", exc)
         return {}
@@ -918,22 +1326,36 @@ def _ndlocr_for_sparse_pages(pages: list[tuple[Any, float, float]], raws: list[s
 
 
 def _run_ndlocr_lite_sync(
-    filename: str, data: bytes, images_scale: float, vlm: dict[str, Any] | None = None
+    filename: str,
+    data: bytes,
+    images_scale: float,
+    vlm: dict[str, Any] | None = None,
+    *,
+    min_conf: float | None = None,
+    page_range: tuple[int, int] | None = None,
 ) -> dict[str, Any]:
-    pages = _render_file_pages(filename, data, images_scale)
-    reads = _ndlocr_read([p[0] for p in pages])
+    pages = _render_file_pages(filename, data, images_scale, page_range=page_range)
+    if not pages:
+        return _document_payload(filename, _new_docling_doc(filename), [] if vlm is not None else None)
+    reads = _ndlocr_read([p[1] for p in pages])
+    threshold = HYBRID_NDLOCR_MIN_CONF if min_conf is None else min_conf
     escalated: dict[int, str] = {}
     if vlm is not None:
-        hard = {i: pages[i][0] for i, lines in enumerate(reads) if _ndlocr_confidence(lines) < HYBRID_NDLOCR_MIN_CONF}
+        hard = {
+            pages[i][0]: pages[i][1]
+            for i, lines in enumerate(reads)
+            if _ndlocr_confidence(lines) < threshold
+        }
         escalated = _vlm_transcribe(vlm, hard)
     doc = _new_docling_doc(filename)
-    for page_no, ((img, w_pt, h_pt), lines) in enumerate(zip(pages, reads), start=1):
+    for (page_no, img, w_pt, h_pt), lines in zip(pages, reads):
         doc["pages"][str(page_no)] = {"size": {"width": w_pt, "height": h_pt}, "page_no": page_no}
-        if page_no - 1 in escalated:
-            _append_markdown(doc, escalated[page_no - 1], page_no, w_pt, h_pt)
+        if page_no in escalated:
+            local_boxes = _ndlocr_local_boxes(lines, img.size, w_pt, h_pt)
+            _append_markdown(doc, escalated[page_no], page_no, w_pt, h_pt, img=img, local_boxes=local_boxes)
         else:
             _append_ndlocr_lines(doc, lines, page_no, img.size, w_pt, h_pt)
-    return _document_payload(filename, doc, escalated if vlm is not None else None)
+    return _document_payload(filename, doc, sorted(escalated) if vlm is not None else None)
 
 
 def _available_engines() -> list[str]:
@@ -1049,11 +1471,13 @@ def _create_wrapped_app():
                         do_table = (fields.get("do_table_structure", ["true"])[0] or "true").strip().lower() not in ("false", "0", "no")
                         table_mode = (fields.get("table_mode", ["accurate"])[0] or "accurate").strip().lower()
                         ocr_lang = fields.get("ocr_lang", [])
+                        page_range = _parse_page_range(fields)
+                        hybrid_min_conf = _parse_hybrid_min_conf(fields)
 
                         t0 = time.perf_counter()
                         if engine == "nemotron_parse":
                             payload = await asyncio.to_thread(
-                                _run_nemotron_sync, filename, file_bytes, images_scale
+                                _run_nemotron_sync, filename, file_bytes, images_scale, page_range=page_range
                             )
                         elif engine == "tesseract_best":
                             payload = await asyncio.to_thread(
@@ -1064,15 +1488,34 @@ def _create_wrapped_app():
                                 force_ocr,
                                 do_table,
                                 table_mode,
+                                page_range=page_range,
                             )
                         elif engine == "ndlocr_lite":
                             payload = await asyncio.to_thread(
-                                _run_ndlocr_lite_sync, filename, file_bytes, images_scale
+                                _run_ndlocr_lite_sync, filename, file_bytes, images_scale, page_range=page_range
                             )
                         elif engine == "hybrid":
-                            vlm = _hybrid_vlm_options(fields)
+                            vlm = _vlm_api_options(fields, "hybrid")
                             local = _run_nemotron_sync if _device_label() == "cuda" else _run_ndlocr_lite_sync
-                            payload = await asyncio.to_thread(local, filename, file_bytes, images_scale, vlm)
+                            payload = await asyncio.to_thread(
+                                local,
+                                filename,
+                                file_bytes,
+                                images_scale,
+                                vlm,
+                                min_conf=hybrid_min_conf,
+                                page_range=page_range,
+                            )
+                        elif engine == "vlm_api":
+                            vlm = _vlm_api_options(fields, "vlm_api")
+                            payload = await asyncio.to_thread(
+                                _run_vlm_api_sync,
+                                filename,
+                                file_bytes,
+                                images_scale,
+                                vlm,
+                                page_range=page_range,
+                            )
                         else:
                             raise RuntimeError(f"unsupported custom engine: {engine}")
 

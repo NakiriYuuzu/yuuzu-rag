@@ -3,7 +3,7 @@ use std::fmt;
 use std::ops::Deref;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use crate::error::AppError;
@@ -441,6 +441,10 @@ pub struct ParserSettingsView {
     #[serde(default)]
     pub images_scale: Option<f32>,
     #[serde(default)]
+    pub hybrid_min_conf: Option<f32>,
+    #[serde(default)]
+    pub page_batch_size: usize,
+    #[serde(default)]
     pub vlm_api_url: Option<String>,
     #[serde(default)]
     pub vlm_api_key_set: bool,
@@ -565,6 +569,14 @@ pub struct UpdateRerankerSettings {
     pub extra_headers: Option<std::collections::HashMap<String, String>>,
 }
 
+fn deserialize_optional_nullable<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct UpdateParserSettings {
     #[serde(default)]
@@ -591,6 +603,10 @@ pub struct UpdateParserSettings {
     pub docling_timeout_secs: Option<u64>,
     #[serde(default)]
     pub images_scale: Option<f32>,
+    #[serde(default, deserialize_with = "deserialize_optional_nullable")]
+    pub hybrid_min_conf: Option<Option<f32>>,
+    #[serde(default)]
+    pub page_batch_size: Option<usize>,
     #[serde(default)]
     pub vlm_api_url: Option<String>,
     #[serde(default)]

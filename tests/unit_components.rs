@@ -822,6 +822,8 @@ fn docling_config(base_url: Url, engine: DoclingOcrEngine) -> DoclingServeConfig
         do_table_structure: true,
         table_mode: DoclingTableMode::Accurate,
         images_scale: None,
+        hybrid_min_conf: None,
+        page_batch_size: 12,
         vlm_api: None,
         max_chunk_chars: 1200,
         chunk_overlap_chars: 150,
@@ -1119,7 +1121,7 @@ async fn docling_multi_ocr_engines_and_vlm_pipelines_enforce_origin_policy() {
         vec!["granite_docling"]
     );
 
-    // VLM API routes via pipeline=vlm + vlm_pipeline_model_api JSON with normalized /chat/completions
+    // VLM API routes directly via standard pipeline + ocr_engine=vlm_api + vlm_pipeline_model_api JSON
     let mut vlm_cfg = docling_config(url, DoclingOcrEngine::VlmApi);
     vlm_cfg.images_scale = Some(2.5);
     vlm_cfg.vlm_api = Some(DoclingVlmApiConfig {
@@ -1133,7 +1135,10 @@ async fn docling_multi_ocr_engines_and_vlm_pipelines_enforce_origin_policy() {
     let parser = DoclingServeParser::new(&vlm_cfg, &resilience(0)).unwrap();
     parser.parse("handwritten.pdf", b"pdf").await.unwrap();
     let req2 = recorded.lock().unwrap()[2].clone();
-    assert_eq!(form_field(&req2.body, "pipeline"), vec!["vlm"]);
+    assert_eq!(form_field(&req2.body, "pipeline"), vec!["standard"]);
+    assert_eq!(form_field(&req2.body, "ocr_engine"), vec!["vlm_api"]);
+    assert_eq!(form_field(&req2.body, "ocr_preset"), vec!["vlm_api"]);
+    assert_eq!(form_field(&req2.body, "vlm_custom_provider"), vec!["false"]);
     assert_eq!(form_field(&req2.body, "images_scale"), vec!["2.5"]);
     let raw_api = form_field(&req2.body, "vlm_pipeline_model_api");
     assert_eq!(raw_api.len(), 1);
@@ -1156,10 +1161,52 @@ async fn docling_multi_ocr_engines_and_vlm_pipelines_enforce_origin_policy() {
     let req3 = recorded.lock().unwrap()[3].clone();
     assert_eq!(form_field(&req3.body, "pipeline"), vec!["standard"]);
     assert_eq!(form_field(&req3.body, "ocr_engine"), vec!["hybrid"]);
+    assert_eq!(form_field(&req3.body, "vlm_custom_provider"), vec!["false"]);
     let hybrid_api: serde_json::Value =
         serde_json::from_str(&form_field(&req3.body, "vlm_pipeline_model_api")[0]).unwrap();
     assert_eq!(hybrid_api["params"]["model"], "gpt-4.1");
     assert_eq!(hybrid_api["headers"]["Authorization"], "Bearer sk-test-vlm");
+
+    // VLM custom_provider skips model-origin exclusion and forwards extra_headers + vlm_custom_provider=true
+    let mut custom_vlm_cfg = vlm_cfg.clone();
+    let mut custom_headers = reqwest::header::HeaderMap::new();
+    custom_headers.insert(
+        reqwest::header::HeaderName::from_static("x-gateway-tenant"),
+        reqwest::header::HeaderValue::from_static("tenant-a"),
+    );
+    custom_headers.insert(
+        reqwest::header::AUTHORIZATION,
+        reqwest::header::HeaderValue::from_static("ApiKey override-secret"),
+    );
+    custom_vlm_cfg.vlm_api = Some(DoclingVlmApiConfig {
+        url: Url::parse("http://127.0.0.1:11434/v1").unwrap(),
+        api_key: Some("sk-ignored".to_owned().into()),
+        model: yuuzu_rag::domain::NonEmptyString::new("qwen2.5-vl-72b").unwrap(),
+        prompt: None,
+        custom_provider: true,
+        extra_headers: custom_headers,
+    });
+    let parser = DoclingServeParser::new(&custom_vlm_cfg, &resilience(0)).unwrap();
+    parser.parse("handwritten.pdf", b"pdf").await.unwrap();
+    let req4 = recorded.lock().unwrap()[4].clone();
+    assert_eq!(form_field(&req4.body, "pipeline"), vec!["standard"]);
+    assert_eq!(form_field(&req4.body, "ocr_engine"), vec!["vlm_api"]);
+    assert_eq!(form_field(&req4.body, "vlm_custom_provider"), vec!["true"]);
+    let custom_api: serde_json::Value =
+        serde_json::from_str(&form_field(&req4.body, "vlm_pipeline_model_api")[0]).unwrap();
+    assert_eq!(custom_api["params"]["model"], "qwen2.5-vl-72b");
+    assert_eq!(custom_api["headers"]["x-gateway-tenant"], "tenant-a");
+    assert_eq!(
+        custom_api["headers"]["authorization"],
+        "ApiKey override-secret"
+    );
+    assert!(custom_api["headers"].get("Authorization").is_none());
+
+    // Non-custom VLM still rejects excluded model names
+    let mut non_custom_banned = custom_vlm_cfg.clone();
+    non_custom_banned.vlm_api.as_mut().unwrap().custom_provider = false;
+    assert!(DoclingServeParser::new(&non_custom_banned, &resilience(0)).is_err());
+
     hybrid_cfg.vlm_api = None;
     assert!(DoclingServeParser::new(&hybrid_cfg, &resilience(0)).is_err());
 
@@ -1198,11 +1245,161 @@ async fn docling_multi_ocr_engines_and_vlm_pipelines_enforce_origin_policy() {
     let ok = AppConfig::from_map(&env).expect("valid vlm_api config");
     assert_eq!(ok.parser.kind(), "docling_serve");
 
-    // hybrid needs the same VLM endpoint
+    // hybrid needs the same VLM endpoint, supports optional DOCLING_HYBRID_MIN_CONF & DOCLING_PAGE_BATCH_SIZE
     env.insert("DOCLING_OCR_ENGINE".to_owned(), "hybrid".to_owned());
-    AppConfig::from_map(&env).expect("valid hybrid config");
+    env.insert("DOCLING_HYBRID_MIN_CONF".to_owned(), "0.95".to_owned());
+    env.insert("DOCLING_PAGE_BATCH_SIZE".to_owned(), "6".to_owned());
+    let hybrid_env_cfg = AppConfig::from_map(&env).expect("valid hybrid config with threshold");
+    let yuuzu_rag::config::ParserConfig::DoclingServe(docling_env_cfg) = &hybrid_env_cfg.parser
+    else {
+        panic!("expected docling_serve");
+    };
+    assert_eq!(docling_env_cfg.hybrid_min_conf, Some(0.95));
+    assert_eq!(docling_env_cfg.page_batch_size, 6);
+
+    for bad_conf in ["-0.1", "1.05", "NaN"] {
+        env.insert("DOCLING_HYBRID_MIN_CONF".to_owned(), bad_conf.to_owned());
+        assert!(
+            AppConfig::from_map(&env).is_err(),
+            "bad hybrid_min_conf={bad_conf} must fail"
+        );
+    }
+    env.remove("DOCLING_HYBRID_MIN_CONF");
     env.remove("DOCLING_VLM_API_URL");
     assert!(AppConfig::from_map(&env).is_err());
+}
+
+fn minimal_blank_pdf(page_count: usize) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = vec![0usize];
+    let mut push_obj = |body: &str| {
+        offsets.push(out.len());
+        let id = offsets.len() - 1;
+        out.extend_from_slice(format!("{id} 0 obj\n{body}\nendobj\n").as_bytes());
+    };
+    push_obj("<< /Type /Catalog /Pages 2 0 R >>");
+    let kids: Vec<String> = (0..page_count).map(|i| format!("{} 0 R", i + 3)).collect();
+    push_obj(&format!(
+        "<< /Type /Pages /Kids [{}] /Count {} >>",
+        kids.join(" "),
+        page_count
+    ));
+    for _ in 0..page_count {
+        push_obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>");
+    }
+    let xref_offset = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", offsets.len()).as_bytes());
+    for off in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n",
+            offsets.len()
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+#[tokio::test]
+async fn docling_batches_long_pdfs_with_page_range_and_sends_hybrid_min_conf() {
+    let batch1 = serde_json::json!({
+        "document": {
+            "filename": "long.pdf",
+            "json_content": {
+                "schema_name": "DoclingDocument",
+                "version": "1.5.0",
+                "name": "long",
+                "body": {"self_ref": "#/body", "children": [{"$ref": "#/texts/1"}, {"$ref": "#/texts/2"}]},
+                "furniture": {"self_ref": "#/furniture", "children": [{"$ref": "#/texts/0"}]},
+                "texts": [
+                    {"self_ref": "#/texts/0", "content_layer": "furniture", "label": "page_header",
+                     "prov": prov(1, 40.0, 20.0, 300.0, 40.0), "text": "公司內部傳真表頭"},
+                    {"self_ref": "#/texts/1", "content_layer": "body", "label": "text",
+                     "prov": prov(1, 40.0, 80.0, 500.0, 120.0), "text": "第一頁正文內容"},
+                    {"self_ref": "#/texts/2", "content_layer": "body", "label": "text",
+                     "prov": prov(2, 40.0, 80.0, 500.0, 120.0), "text": "第二頁正文內容"}
+                ],
+                "tables": [], "groups": [], "pictures": [], "pages": {}
+            }
+        },
+        "status": "success",
+        "errors": []
+    })
+    .to_string();
+    let batch2 = serde_json::json!({
+        "document": {
+            "filename": "long.pdf",
+            "json_content": {
+                "schema_name": "DoclingDocument",
+                "version": "1.5.0",
+                "name": "long",
+                "body": {"self_ref": "#/body", "children": [{"$ref": "#/texts/1"}]},
+                "furniture": {"self_ref": "#/furniture", "children": [{"$ref": "#/texts/0"}]},
+                "texts": [
+                    {"self_ref": "#/texts/0", "content_layer": "furniture", "label": "page_header",
+                     "prov": prov(3, 40.0, 20.0, 300.0, 40.0), "text": "公司內部傳真表頭"},
+                    {"self_ref": "#/texts/1", "content_layer": "body", "label": "text",
+                     "prov": prov(3, 40.0, 80.0, 500.0, 120.0), "text": "第三頁正文內容"}
+                ],
+                "tables": [], "groups": [], "pictures": [], "pages": {}
+            }
+        },
+        "status": "success",
+        "errors": []
+    })
+    .to_string();
+
+    let (url, recorded) = mock_server(Arc::new(move |idx| {
+        if idx == 0 {
+            (200, batch1.clone())
+        } else {
+            (200, batch2.clone())
+        }
+    }))
+    .await;
+
+    let mut cfg = docling_config(url, DoclingOcrEngine::Hybrid);
+    cfg.hybrid_min_conf = Some(0.95);
+    cfg.page_batch_size = 2;
+    cfg.vlm_api = Some(yuuzu_rag::config::DoclingVlmApiConfig {
+        url: Url::parse("https://api.openai.com/v1").unwrap(),
+        api_key: Some("sk-test".to_owned().into()),
+        model: yuuzu_rag::domain::NonEmptyString::new("gpt-4.1").unwrap(),
+        prompt: None,
+        custom_provider: false,
+        extra_headers: Default::default(),
+    });
+    let parser = DoclingServeParser::new(&cfg, &resilience(0)).unwrap();
+    let pdf = minimal_blank_pdf(3);
+    let chunks = parser.parse("long.pdf", &pdf).await.unwrap();
+
+    let reqs = recorded.lock().unwrap();
+    assert_eq!(
+        reqs.len(),
+        2,
+        "3-page PDF with batch_size=2 sends 2 batches"
+    );
+    assert_eq!(form_field(&reqs[0].body, "page_range"), vec!["1", "2"]);
+    assert_eq!(form_field(&reqs[1].body, "page_range"), vec!["3", "3"]);
+    assert_eq!(form_field(&reqs[0].body, "hybrid_min_conf"), vec!["0.95"]);
+    assert_eq!(form_field(&reqs[1].body, "hybrid_min_conf"), vec!["0.95"]);
+    assert_eq!(form_field(&reqs[0].body, "force_ocr"), vec!["true"]);
+
+    let combined: String = chunks
+        .iter()
+        .map(|c| c.text.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(combined.contains("第一頁正文內容"));
+    assert!(combined.contains("第二頁正文內容"));
+    assert!(combined.contains("第三頁正文內容"));
+    assert_eq!(
+        combined.matches("公司內部傳真表頭").count(),
+        1,
+        "running header must be deduplicated across page_range batches: {combined}"
+    );
 }
 
 // ---------------------------------------------------------------- filters
